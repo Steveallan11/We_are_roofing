@@ -907,8 +907,8 @@ function SmartButton({
 
 function MobileNextActionBar({ job }: { job: React.ComponentProps<typeof NextActionButton>["job"] }) {
   return (
-    <div className="fixed inset-x-0 bottom-[calc(var(--mobile-bottom-nav-height,4rem)+0.5rem)] z-30 px-4 lg:hidden">
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--ink)]/95 p-2 shadow-[0_-6px_18px_rgba(0,0,0,0.45)] backdrop-blur-md">
+    <div className="fixed bottom-[calc(var(--bottomnav-height)+0.5rem+env(safe-area-inset-bottom))] left-4 right-20 z-30 lg:hidden">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-[0_-6px_18px_rgba(0,0,0,0.18)]">
         <NextActionButton job={job} size="md" fullWidth showWhyLabel />
       </div>
     </div>

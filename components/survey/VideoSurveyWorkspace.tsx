@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { SurveyAdaptiveSections, SurveyRecord } from "@/lib/types";
+import * as tus from "tus-js-client";
+import { appendRecordingChunk, deleteSavedRecording, finalizeRecording, getSavedRecordings, saveRecording } from "@/lib/survey/recordingStore";
 
 type Props = {
   jobId: string;
@@ -29,6 +31,9 @@ type VideoSlot = {
   label: string;
   status: VideoSlotStatus;
   progress: number;
+  bytesSent?: number;
+  bytesTotal?: number;
+  mediaId?: string;
   file?: File;
   storagePath?: string;
   error?: string;
@@ -52,19 +57,19 @@ type ReviewState = {
   recommended_works: string;
   measurements: string;
   access_notes: string;
-  scaffold_required: boolean;
+  scaffold_required: boolean | null;
   scaffold_notes: string;
   safety_notes: string;
   weather_notes: string;
   customer_concerns: string;
   voice_note_transcript: string;
   raw_notes: string;
-  no_photo_confirmation: boolean;
+  no_photo_confirmation: boolean | null;
   adaptive_sections: SurveyAdaptiveSections;
+  enabled_modules?: SurveyRecord["enabled_modules"];
 };
 
 const MAX_VIDEO_SLOTS = 4;
-const STEP_LABELS = ["Videos uploaded", "Frames extracted", "Audio transcribed", "AI analysis complete", "Survey ready"];
 
 function createInitialVideoSlots(): VideoSlot[] {
   return [
@@ -79,9 +84,16 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
   const [slots, setSlots] = useState<VideoSlot[]>(createInitialVideoSlots);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const [finalizing, setFinalizing] = useState(false);
+  const [cameraRequested, setCameraRequested] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [recordingBytes, setRecordingBytes] = useState(0);
+  const [savedRecordings, setSavedRecordings] = useState(0);
+  const [maxUploadMb, setMaxUploadMb] = useState(2048);
   const [processing, setProcessing] = useState(false);
-  const [processingStep, setProcessingStep] = useState(0);
+  const [savingReview, setSavingReview] = useState(false);
+  const savingReviewRef = useRef(false);
+  const [processingStatus, setProcessingStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ProcessingResult | null>(null);
   const [reviewState, setReviewState] = useState<ReviewState | null>(null);
@@ -89,18 +101,71 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<BlobPart[]>([]);
   const recordingStartedAtRef = useRef<number | null>(null);
+  const segmentWritesRef = useRef<Promise<unknown>>(Promise.resolve());
+  const recordingStorageErrorRef = useRef(false);
 
   const readySlots = useMemo(() => slots.filter((slot) => slot.status === "ready" && slot.storagePath), [slots]);
 
   useEffect(() => {
-    if (mode !== "record") {
+    const limit = Number(process.env.NEXT_PUBLIC_SURVEY_VIDEO_MAX_MB);
+    if (Number.isFinite(limit) && limit > 0) setMaxUploadMb(limit);
+    void getSavedRecordings(jobId).then((saved) => setSavedRecordings(saved.length)).catch(() => setError("Local recovery storage is unavailable in this browser."));
+  }, [jobId]);
+
+  useEffect(() => {
+    const processingJobId = localStorage.getItem(`survey-video-processing:${jobId}`);
+    if (!processingJobId) return;
+    let active = true;
+    setProcessing(true);
+    setProcessingStatus("Restoring background processing status");
+    void waitForProcessing(processingJobId).then(({ job, survey }) => {
+      if (!active) return;
+      if (job.state === "completed" && survey) {
+        applySurveyResult(survey as Partial<SurveyRecord>);
+        localStorage.removeItem(`survey-video-processing:${jobId}`);
+      } else if (job.state === "failed") {
+        setError(String(job.error_message || "Video processing failed. Retry from the job workspace."));
+        localStorage.removeItem(`survey-video-processing:${jobId}`);
+      }
+    }).catch((resumeError) => { if (active) setError(resumeError instanceof Error ? resumeError.message : "Could not restore processing status."); })
+      .finally(() => { if (active) { setProcessing(false); setProcessingStatus(null); } });
+    return () => { active = false; };
+  }, [jobId]);
+
+  async function recoverSavedRecordings() {
+    try {
+      const saved = await getSavedRecordings(jobId);
+      setSlots((current) => {
+        const next = [...current];
+        for (const item of saved) {
+          if (next.some((slot) => slot.mediaId === item.id)) continue;
+          const index = next.findIndex((slot) => slot.status === "empty");
+          if (index < 0 && next.length >= MAX_VIDEO_SLOTS) break;
+          const file = new File([item.blob], item.name, { type: item.type || item.blob.type || "video/webm" });
+          const recovered: VideoSlot = { id: index >= 0 ? next[index].id : item.id, label: item.label, file, mediaId: item.id, status: "failed", progress: 0, error: "Recovered from this device. The recording may be incomplete; check it before retrying upload." };
+          if (index >= 0) next[index] = recovered;
+          else next.push(recovered);
+        }
+        return next;
+      });
+      setError(null);
+    } catch (recoveryError) {
+      setError(recoveryError instanceof Error ? recoveryError.message : "Could not recover saved recordings.");
+    }
+  }
+
+  useEffect(() => {
+    if (mode !== "record" || !cameraRequested) {
       stopCamera();
       return;
     }
 
     let active = true;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("Camera capture is unavailable. Import an existing video instead.");
+      return;
+    }
     void navigator.mediaDevices
       .getUserMedia({
         video: { facingMode: { ideal: "environment" } },
@@ -117,14 +182,15 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
         }
       })
       .catch((cameraError) => {
-        setError(cameraError instanceof Error ? cameraError.message : "Camera access failed.");
+        setError(cameraPermissionMessage(cameraError));
+        setCameraRequested(false);
       });
 
     return () => {
       active = false;
       stopCamera();
     };
-  }, [mode]);
+  }, [mode, cameraRequested]);
 
   useEffect(() => {
     if (!recording) return;
@@ -133,17 +199,7 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
   }, [recording]);
 
   useEffect(() => {
-    if (!processing) return;
-    setProcessingStep(0);
-    const timer = window.setInterval(() => {
-      setProcessingStep((current) => Math.min(current + 1, STEP_LABELS.length - 1));
-    }, 2200);
-    return () => window.clearInterval(timer);
-  }, [processing]);
-
-  useEffect(() => {
     return () => {
-      stopCamera();
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
@@ -201,7 +257,7 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
     });
   }
 
-  async function onSelectFile(file: File | null, slotId?: string, durationSec?: number) {
+  async function onSelectFile(file: File | null, slotId?: string, durationSec?: number, mediaIdOverride?: string) {
     setError(null);
     setResult(null);
     setReviewState(null);
@@ -217,10 +273,27 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
       return;
     }
 
+    if (file.size > maxUploadMb * 1024 * 1024) {
+      setError(`This video is ${(file.size / 1024 / 1024).toFixed(0)} MB. The configured upload limit is ${maxUploadMb} MB.`);
+      return;
+    }
+
+    const existingSlot = slots.find((slot) => slot.id === targetSlotId);
+    const stableId = mediaIdOverride || (existingSlot?.file === file && existingSlot.mediaId ? existingSlot.mediaId : crypto.randomUUID());
+    try {
+      await saveRecording({ id: stableId, jobId, label: slots.find((slot) => slot.id === targetSlotId)?.label || "Survey video", name: file.name, type: file.type, updatedAt: Date.now(), blob: file });
+    } catch (storageError) {
+      setError(storageError instanceof Error ? `${storageError.message} Free device storage and retry.` : "Insufficient device storage to protect this video before upload.");
+      return;
+    }
+
     updateSlot(targetSlotId, {
       file,
+      mediaId: stableId,
       status: "uploading",
-      progress: 15,
+      progress: 0,
+      bytesSent: 0,
+      bytesTotal: file.size,
       error: undefined,
       storagePath: undefined,
       durationSec
@@ -228,23 +301,84 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
 
     try {
       const supabase = getSupabaseBrowserClient();
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !session?.access_token) throw new Error("Your sign-in expired. Sign in again, then retry this upload.");
+      const projectUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      if (!projectUrl) throw new Error("Supabase Storage is not configured.");
+      const endpoint = new URL(projectUrl);
+      endpoint.hostname = endpoint.hostname.replace(".supabase.co", ".storage.supabase.co");
+      endpoint.pathname = "/storage/v1/upload/resumable";
       const safeName = safeFileName(file.name || "survey-video.webm");
-      const storagePath = `surveys/${jobId}/${Date.now()}-${targetSlotId}-${safeName}`;
-      const upload = await supabase.storage.from("survey-videos").upload(storagePath, file, {
-        contentType: file.type || "video/webm",
-        upsert: false
+      const mediaId = stableId;
+      const storagePath = `surveys/${jobId}/${mediaId}-${safeName}`;
+      const prepareResponse = await fetch("/api/survey/video-upload/prepare", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId, mediaId, storagePath, fileName: file.name, fileSizeBytes: file.size, durationSec })
       });
-
-      if (upload.error) {
-        throw new Error(upload.error.message);
+      const preparePayload = await prepareResponse.json().catch(() => null) as { error?: string } | null;
+      if (!prepareResponse.ok) throw new Error(preparePayload?.error || "Private video storage is unavailable.");
+      let resolveUpload!: () => void;
+      let rejectUpload!: (reason: Error) => void;
+      const startTusUpload = async (previousUpload?: Awaited<ReturnType<tus.Upload["findPreviousUploads"]>>[number]): Promise<void> => {
+        const uploadComplete = new Promise<void>((resolve, reject) => { resolveUpload = resolve; rejectUpload = reject; });
+        const resumableUpload = new tus.Upload(file, {
+          endpoint: endpoint.toString(), chunkSize: 6 * 1024 * 1024,
+          retryDelays: [0, 1000, 3000, 5000, 10000, 20000],
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "",
+            "x-upsert": "false"
+          },
+          metadata: { bucketName: "survey-videos", objectName: storagePath, contentType: file.type || "video/webm", cacheControl: "3600" },
+          fingerprint: async (uploadFile) => `war-survey:${jobId}:${mediaId}:${uploadFile.size}:${uploadFile.name}`,
+          onProgress: (bytesSent, bytesTotal) => updateSlot(targetSlotId, { progress: Math.round((bytesSent / bytesTotal) * 100), bytesSent, bytesTotal }),
+          onError: rejectUpload,
+          onSuccess: resolveUpload
+        });
+        if (previousUpload) resumableUpload.resumeFromPreviousUpload(previousUpload);
+        resumableUpload.start();
+        await uploadComplete;
+      };
+      const resumableUpload = new tus.Upload(file, {
+        endpoint: endpoint.toString(), chunkSize: 6 * 1024 * 1024,
+        retryDelays: [0, 1000, 3000, 5000, 10000, 20000],
+        fingerprint: async (uploadFile) => `war-survey:${jobId}:${mediaId}:${uploadFile.size}:${uploadFile.name}`
+      });
+      const previous = await resumableUpload.findPreviousUploads();
+      try {
+        await startTusUpload(previous[0]);
+      } catch (resumeError) {
+        const expiredStatus = resumeError instanceof tus.DetailedError ? resumeError.originalResponse?.getStatus() : null;
+        if (!previous[0] || ![404, 410].includes(Number(expiredStatus))) throw resumeError;
+        const { data: existing, error: lookupError } = await supabase.storage.from("survey-videos").list(`surveys/${jobId}`, { search: `${mediaId}-${safeName}`, limit: 10 });
+        if (lookupError) throw lookupError;
+        if (!existing?.some((object) => object.name === `${mediaId}-${safeName}`)) {
+          await tus.defaultOptions.urlStorage.removeUpload(previous[0].urlStorageKey);
+          await startTusUpload();
+        }
       }
+
+      const { data: verifiedObject, error: verifyError } = await supabase.storage.from("survey-videos").list(`surveys/${jobId}`, { search: `${mediaId}-${safeName}`, limit: 10 });
+      if (verifyError || !verifiedObject?.some((object) => object.name === `${mediaId}-${safeName}`)) throw new Error(verifyError?.message || "Storage did not confirm the uploaded video. Retry to resume.");
+      const completeResponse = await fetch("/api/survey/video-upload/prepare", {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mediaId, state: "uploaded" })
+      });
+      if (!completeResponse.ok) throw new Error("The video transferred, but its upload record could not be verified. Retry status verification.");
+      await deleteSavedRecording(stableId).catch(() => undefined);
+      setSavedRecordings((count) => Math.max(0, count - 1));
 
       updateSlot(targetSlotId, {
         status: "ready",
         progress: 100,
-        storagePath: upload.data.path
+        bytesSent: file.size,
+        bytesTotal: file.size,
+        storagePath
       });
     } catch (uploadError) {
+      await fetch("/api/survey/video-upload/prepare", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mediaId: stableId, state: "failed", error: uploadError instanceof Error ? uploadError.message : "Upload failed." })
+      }).catch(() => undefined);
       updateSlot(targetSlotId, {
         status: "failed",
         progress: 0,
@@ -262,29 +396,54 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
 
     setError(null);
     setRecordingSeconds(0);
+    setRecordingBytes(0);
     recordingStartedAtRef.current = Date.now();
-    chunksRef.current = [];
-    const recorder = new MediaRecorder(stream, {
-      mimeType: MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
-        ? "video/webm;codecs=vp9,opus"
-        : "video/webm"
-    });
+    const recordingId = crypto.randomUUID();
+    recordingStorageErrorRef.current = false;
+    segmentWritesRef.current = Promise.resolve();
+    let recordedBytes = 0;
+    const supportedMime = ["video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find((mime) => MediaRecorder.isTypeSupported(mime));
+    const recorder = new MediaRecorder(stream, supportedMime ? { mimeType: supportedMime } : undefined);
 
     recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) chunksRef.current.push(event.data);
+      if (event.data.size > 0) {
+        recordedBytes += event.data.size;
+        setRecordingBytes(recordedBytes);
+        if (recordedBytes >= maxUploadMb * 1024 * 1024 && recorder.state === "recording") {
+          setError(`Reached the ${maxUploadMb} MB recording limit. Saving the captured video now.`);
+          recorder.stop();
+        }
+        segmentWritesRef.current = segmentWritesRef.current.then(() => appendRecordingChunk(recordingId, jobId, event.data))
+          .then(() => setSavedRecordings(1))
+          .catch(() => {
+            recordingStorageErrorRef.current = true;
+            setError("Device storage could not save the complete recording. Recording stopped; any saved segments remain on this device for recovery.");
+            if (recorder.state === "recording") recorder.stop();
+          });
+      }
     };
 
     recorder.onstop = () => {
-      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "video/webm" });
-      const file = new File([blob], `survey-${Date.now()}.webm`, { type: blob.type || "video/webm" });
+      setFinalizing(true);
+      void segmentWritesRef.current.then(() => getSavedRecordings(jobId)).then(async (saved) => {
+      if (recordingStorageErrorRef.current) {
+        setSavedRecordings(saved.length);
+        return;
+      }
+      const blob = saved.find((item) => item.id === recordingId)?.blob;
+      if (!blob || blob.size === 0) throw new Error("No recoverable recording segments were saved.");
+      const file = new File([blob], `survey-${Date.now()}.${blob.type.startsWith("video/mp4") ? "mp4" : "webm"}`, { type: blob.type || "video/webm" });
       const durationSec = recordingStartedAtRef.current ? Math.max(1, Math.round((Date.now() - recordingStartedAtRef.current) / 1000)) : undefined;
       recordingStartedAtRef.current = null;
-      void onSelectFile(file, undefined, durationSec);
+      await finalizeRecording(recordingId, file, jobId, "Survey recording");
+      setSavedRecordings(1);
+      await onSelectFile(file, undefined, durationSec, recordingId);
+      }).catch((saveError) => setError(saveError instanceof Error ? saveError.message : "Could not save the recording on this device.")).finally(() => setFinalizing(false));
       setRecording(false);
     };
 
     mediaRecorderRef.current = recorder;
-    recorder.start();
+    recorder.start(5000);
     setRecording(true);
   }
 
@@ -301,6 +460,7 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
     setProcessing(true);
     setError(null);
 
+    try {
     const response = await fetch("/api/survey/process-video", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -317,57 +477,59 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
     });
 
     const payload = (await response.json().catch(() => null)) as
-      | { ok?: boolean; error?: string; surveyId?: string; survey?: Partial<SurveyRecord>; analysis?: Record<string, any>; transcript?: string; videosProcessed?: number; totalFrames?: number }
+      | { ok?: boolean; error?: string; queued?: boolean; processingJobId?: string; surveyId?: string; state?: string }
       | null;
-
-    setProcessing(false);
-    setProcessingStep(STEP_LABELS.length - 1);
-
-    if (!response.ok || !payload?.ok || !payload.surveyId || !payload.survey) {
-      setError(payload?.error || "Video survey processing failed.");
-      return;
+    if (!response.ok || !payload?.ok || !payload.processingJobId) {
+      throw new Error(payload?.error || "Video survey processing failed.");
     }
+    try { localStorage.setItem(`survey-video-processing:${jobId}`, payload.processingJobId); } catch { /* Processing can still be followed while this page remains open. */ }
+    setProcessingStatus("Queued for background processing");
+      const completed = await waitForProcessing(payload.processingJobId);
+      if (completed.job.state !== "completed" || !completed.survey) throw new Error(completed.job.error_message || "Processing did not complete. Retry from the job screen.");
+      try { localStorage.removeItem(`survey-video-processing:${jobId}`); } catch { /* The processing result is already available. */ }
+      applySurveyResult(completed.survey);
+    } catch (pollError) {
+      setError(pollError instanceof Error ? pollError.message : "Could not retrieve processing status.");
+    } finally {
+      setProcessing(false);
+      setProcessingStatus(null);
+    }
+  }
 
-    const nextResult: ProcessingResult = {
-      surveyId: payload.surveyId,
-      survey: payload.survey,
-      analysis: payload.analysis || {},
-      transcript: payload.transcript || "",
-      videosProcessed: payload.videosProcessed,
-      totalFrames: payload.totalFrames
-    };
+  async function waitForProcessing(processingJobId: string): Promise<{ job: Record<string, any>; survey: Partial<SurveyRecord> | null }> {
+    while (true) {
+      const response = await fetch(`/api/survey/process-video?id=${encodeURIComponent(processingJobId)}`, { cache: "no-store" });
+      const payload = await response.json().catch(() => null) as { ok?: boolean; error?: string; job?: Record<string, any>; survey?: Partial<SurveyRecord> | null } | null;
+      if (!response.ok || !payload?.ok || !payload.job) throw new Error(payload?.error || "Could not read background processing status.");
+      setProcessingStatus(payload.job.state === "running" ? "Processing in background" : payload.job.state === "recoverable" ? "Processing will retry automatically" : "Queued for background processing");
+      if (["completed", "failed"].includes(payload.job.state)) return { job: payload.job, survey: payload.survey || null };
+      await new Promise((resolve) => window.setTimeout(resolve, 5000));
+    }
+  }
 
-    setResult(nextResult);
+  function applySurveyResult(survey: Partial<SurveyRecord>) {
+    setResult({ surveyId: survey.id || "", survey, analysis: (survey.ai_raw_response as Record<string, any>) || {}, transcript: survey.voice_note_transcript || "" });
     setReviewState({
-      surveyor_name: payload.survey.surveyor_name || "Andrew Bailey",
-      survey_type: payload.survey.survey_type || "Other / Misc",
-      roof_type: payload.survey.roof_type || "Other",
-      roof_condition: payload.survey.roof_condition || "",
-      problem_observed: payload.survey.problem_observed || "",
-      suspected_cause: payload.survey.suspected_cause || "",
-      recommended_works: payload.survey.recommended_works || "",
-      measurements: payload.survey.measurements || "",
-      access_notes: payload.survey.access_notes || "",
-      scaffold_required: Boolean(payload.survey.scaffold_required),
-      scaffold_notes: payload.survey.scaffold_notes || "",
-      safety_notes: payload.survey.safety_notes || "",
-      weather_notes: payload.survey.weather_notes || "",
-      customer_concerns: payload.survey.customer_concerns || "",
-      voice_note_transcript: payload.survey.voice_note_transcript || payload.transcript || "",
-      raw_notes: payload.survey.raw_notes || "",
-      no_photo_confirmation: Boolean(payload.survey.no_photo_confirmation),
-      adaptive_sections: payload.survey.adaptive_sections || {}
+      surveyor_name: survey.surveyor_name || "Andrew Bailey", survey_type: survey.survey_type || "Other / Misc", roof_type: survey.roof_type || "Other",
+      roof_condition: survey.roof_condition || "", problem_observed: survey.problem_observed || "", suspected_cause: survey.suspected_cause || "",
+      recommended_works: survey.recommended_works || "", measurements: survey.measurements || "", access_notes: survey.access_notes || "",
+      scaffold_required: survey.scaffold_required ?? null, scaffold_notes: survey.scaffold_notes || "", safety_notes: survey.safety_notes || "",
+      weather_notes: survey.weather_notes || "", customer_concerns: survey.customer_concerns || "", voice_note_transcript: survey.voice_note_transcript || "",
+      raw_notes: survey.raw_notes || "", no_photo_confirmation: survey.no_photo_confirmation ?? null, adaptive_sections: survey.adaptive_sections || {}, enabled_modules: survey.enabled_modules
     });
   }
 
   async function saveReview() {
-    if (!reviewState) return;
+    if (!reviewState || savingReviewRef.current) return;
+    savingReviewRef.current = true;
+    setSavingReview(true);
     setError(null);
 
+    try {
     const response = await fetch(`/api/jobs/${jobId}/survey`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(reviewState)
+      body: JSON.stringify({ ...reviewState, ...(result?.survey.updated_at ? { expected_updated_at: result.survey.updated_at } : {}) })
     });
 
     const payload = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
@@ -380,6 +542,12 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
       router.push(`/jobs/${jobId}`);
       router.refresh();
     });
+    } catch {
+      setError("Could not save the survey review. Check your connection and try again.");
+    } finally {
+      savingReviewRef.current = false;
+      setSavingReview(false);
+    }
   }
 
   return (
@@ -396,10 +564,10 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
       <div className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
         <div className="card p-5">
           <div className="flex gap-2">
-            <button className={mode === "record" ? "button-primary" : "button-ghost"} onClick={() => setMode("record")} type="button">
+            <button className={mode === "record" ? "button-primary" : "button-ghost"} disabled={recording || finalizing} onClick={() => setMode("record")} type="button">
               Record Now
             </button>
-            <button className={mode === "import" ? "button-primary" : "button-ghost"} onClick={() => setMode("import")} type="button">
+            <button className={mode === "import" ? "button-primary" : "button-ghost"} disabled={recording || finalizing} onClick={() => setMode("import")} type="button">
               Import Video
             </button>
           </div>
@@ -409,8 +577,8 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
               <div className="relative aspect-video">
                 <video autoPlay className="h-full w-full object-cover" muted playsInline ref={videoRef} />
                 <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-[rgba(0,0,0,0.55)] px-4 py-3 text-sm text-white">
-                  <span>{recording ? `Listening on site notes | ${formatDuration(recordingSeconds)}` : "Rear camera preview"}</span>
-                  <span>{recording ? "Recording" : "Ready"}</span>
+                  <span>{recording ? `Recording | ${formatDuration(recordingSeconds)} | ${(recordingBytes / 1024 / 1024).toFixed(0)} MB` : cameraRequested ? "Rear camera preview" : "Camera is off"}</span>
+                  <span>{recording ? "Recording" : cameraRequested ? "Camera requested" : "Not started"}</span>
                 </div>
               </div>
             ) : previewUrl ? (
@@ -420,15 +588,19 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
             )}
           </div>
 
+          {recording && recordingBytes >= maxUploadMb * 0.9 * 1024 * 1024 ? <p className="mt-3 text-sm text-[#fbbf24]">Approaching the configured {maxUploadMb} MB video limit. Stop recording soon to save the clip cleanly.</p> : null}
+
           <div className="mt-5 flex flex-wrap gap-3">
-            {mode === "record" ? (
+            {mode === "record" && !cameraRequested ? (
+              <button className="button-primary" onClick={() => { setError(null); setCameraRequested(true); }} type="button">Start camera</button>
+            ) : mode === "record" ? (
               recording ? (
                 <button className="button-primary" onClick={stopRecording} type="button">
                   Stop Recording
                 </button>
               ) : (
-                <button className="button-primary" onClick={startRecording} type="button">
-                  Start Recording
+                <button className="button-primary" disabled={finalizing} onClick={startRecording} type="button">
+                  {finalizing ? "Saving recording..." : "Start Recording"}
                 </button>
               )
             ) : null}
@@ -438,17 +610,20 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
               <input
                 accept="video/*"
                 className="hidden"
+                disabled={recording || finalizing}
                 onChange={(event) => void onSelectFile(event.target.files?.[0] ?? null)}
                 type="file"
               />
             </label>
           </div>
+          {mode === "record" && !cameraRequested ? <p className="mt-3 text-sm text-[var(--muted)]">Camera and microphone access are used to record the site survey. You can also import an existing video.</p> : null}
 
           <div className="mt-5 space-y-3">
             <div className="flex items-end justify-between gap-4">
               <div>
                 <p className="section-kicker text-[0.65rem] uppercase">Survey Videos</p>
                 <p className="mt-1 text-xs text-[var(--muted)]">Upload up to four labelled clips. Front and rear videos work better than one long file.</p>
+                <p className="mt-1 text-xs text-[var(--muted)]">Maximum video size: {maxUploadMb} MB. Recordings save to this device in 5 second segments when supported.</p>
               </div>
               <p className="text-xs text-[var(--muted)]">{readySlots.length} ready</p>
             </div>
@@ -478,6 +653,7 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
                     <input
                       accept="video/*"
                       className="hidden"
+                      disabled={recording || finalizing}
                       onChange={(event) => void onSelectFile(event.target.files?.[0] ?? null, slot.id)}
                       type="file"
                     />
@@ -485,9 +661,9 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
                 </div>
 
                 {slot.file ? (
-                  <p className="mt-2 text-xs text-[var(--muted)]">
+                  <div className="mt-2 flex flex-wrap items-center gap-3"><p className="text-xs text-[var(--muted)]">
                     {slot.file.name} | {(slot.file.size / (1024 * 1024)).toFixed(1)} MB {slot.durationSec ? `| ${formatDuration(slot.durationSec)}` : ""}
-                  </p>
+                  </p><button className="text-sm text-[var(--gold-l)] underline" disabled={recording || finalizing} onClick={() => { setPreviewUrl(URL.createObjectURL(slot.file!)); setMode("import"); }} type="button">Preview video</button></div>
                 ) : null}
 
                 {slot.status === "uploading" ? (
@@ -495,7 +671,7 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
                     <div className="h-1 overflow-hidden rounded-full bg-[var(--elevated)]">
                       <div className="h-full rounded-full bg-[var(--gold)] transition-all" style={{ width: `${slot.progress}%` }} />
                     </div>
-                    <p className="mt-1 text-xs text-[var(--muted)]">Uploading direct to Supabase Storage...</p>
+                    <p className="mt-1 text-xs text-[var(--muted)]">{slot.bytesSent ? `${(slot.bytesSent / 1024 / 1024).toFixed(1)} / ${((slot.bytesTotal || 0) / 1024 / 1024).toFixed(1)} MB` : "Starting resumable upload"} · {slot.progress}%</p>
                   </div>
                 ) : null}
 
@@ -504,13 +680,15 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
             ))}
 
             <div className="flex flex-wrap gap-3">
+              {savedRecordings > 0 ? <button className="button-secondary min-h-11" onClick={recoverSavedRecordings} type="button">Recover saved recording ({savedRecordings})</button> : null}
+              {slots.filter((slot) => slot.status === "failed" && slot.file).map((slot) => <button className="button-secondary min-h-11" key={`retry-${slot.id}`} onClick={() => void onSelectFile(slot.file!, slot.id, slot.durationSec)} type="button">Retry {slot.label}</button>)}
               {slots.length < MAX_VIDEO_SLOTS ? (
                 <button className="button-ghost min-h-11" onClick={addVideoSlot} type="button">
                   Add another video
                 </button>
               ) : null}
 
-              <button className="button-primary min-h-11" disabled={readySlots.length === 0 || processing} onClick={processVideos} type="button">
+              <button className="button-primary min-h-11" disabled={readySlots.length === 0 || processing || recording || finalizing} onClick={processVideos} type="button">
                 {processing ? "Processing videos..." : readySlots.length > 0 ? `Process ${readySlots.length} video${readySlots.length === 1 ? "" : "s"}` : "Upload videos first"}
               </button>
             </div>
@@ -521,16 +699,8 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
 
         <div className="card p-5">
           <p className="section-kicker text-[0.65rem] uppercase">Processing</p>
-          <div className="mt-4 space-y-3">
-            {STEP_LABELS.map((label, index) => {
-              const active = processing ? index <= processingStep : Boolean(result) && index < STEP_LABELS.length;
-              return (
-                <div className={`rounded-[8px] border p-3 ${active ? "border-[var(--gold)] bg-[rgba(212,175,55,0.14)]" : "border-[var(--border)] bg-[var(--card)]"}`} key={label}>
-                  <p className={`text-sm font-semibold ${active ? "text-[var(--gold-l)]" : "text-[var(--muted)]"}`}>{label}</p>
-                </div>
-              );
-            })}
-          </div>
+          <p className="mt-4 text-sm text-[var(--text)]">{result ? "Processing complete. Review the survey below." : processing ? "Processing your uploaded videos." : "Upload at least one video to begin processing."}</p>
+          {processingStatus ? <p aria-live="polite" className="mt-4 text-sm text-[var(--gold-l)]">{processingStatus}. You can leave this page; processing continues in the background.</p> : null}
         </div>
       </div>
 
@@ -578,14 +748,15 @@ export function VideoSurveyWorkspace({ jobId, customerName, jobTitle, propertyAd
               <Field confidence={fieldConfidence.suspected_cause} label="Suspected Cause" multiline onChange={(value) => setReviewState((current) => (current ? { ...current, suspected_cause: value } : current))} review={reviewFor("suspected_cause")} value={reviewState.suspected_cause} />
               <Field confidence={fieldConfidence.recommended_works} label="Recommended Works" multiline onChange={(value) => setReviewState((current) => (current ? { ...current, recommended_works: value } : current))} review={reviewFor("recommended_works")} value={reviewState.recommended_works} />
               <Field confidence={fieldConfidence.access_notes} label="Access Notes" multiline onChange={(value) => setReviewState((current) => (current ? { ...current, access_notes: value } : current))} review={reviewFor("access_notes")} value={reviewState.access_notes} />
+              <label className="block"><span className="label">Scaffold required</span><select className="field" value={reviewState.scaffold_required === null ? "unknown" : String(reviewState.scaffold_required)} onChange={(event) => setReviewState((current) => current ? { ...current, scaffold_required: event.target.value === "unknown" ? null : event.target.value === "true" } : current)}><option value="unknown">Not assessed</option><option value="true">Yes</option><option value="false">No</option></select></label>
               <Field confidence={fieldConfidence.scaffold_required} label="Scaffold Notes" multiline onChange={(value) => setReviewState((current) => (current ? { ...current, scaffold_notes: value } : current))} review={reviewFor("scaffold_required")} value={reviewState.scaffold_notes} />
               <Field confidence={fieldConfidence.safety_notes} label="Safety Notes" multiline onChange={(value) => setReviewState((current) => (current ? { ...current, safety_notes: value } : current))} review={reviewFor("safety_notes")} value={reviewState.safety_notes} />
               <Field confidence={fieldConfidence.measurements} label="Measurements" multiline onChange={(value) => setReviewState((current) => (current ? { ...current, measurements: value } : current))} review={reviewFor("measurements")} value={reviewState.measurements} />
               <Field label="Raw Notes" multiline onChange={(value) => setReviewState((current) => (current ? { ...current, raw_notes: value } : current))} value={reviewState.raw_notes} />
             </div>
             <div className="mt-5 flex flex-wrap gap-3">
-              <button className="button-primary" disabled={isPending} onClick={saveReview} type="button">
-                {isPending ? "Saving..." : "Save Survey Review"}
+              <button className="button-primary" disabled={isPending || savingReview} onClick={saveReview} type="button">
+                {isPending || savingReview ? "Saving..." : "Save Survey Review"}
               </button>
               <button className="button-ghost" onClick={() => router.push(`/jobs/${jobId}/survey`)} type="button">
                 Open Manual Survey
@@ -660,6 +831,14 @@ function formatDuration(totalSeconds: number) {
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function cameraPermissionMessage(error: unknown) {
+  const name = error instanceof DOMException ? error.name : "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") return "Camera or microphone permission was denied. Allow access in browser settings, then reload, or import a video instead.";
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") return "No camera or microphone was found. Import a video instead.";
+  if (name === "NotReadableError" || name === "TrackStartError") return "The camera is busy in another app. Close that app and try again, or import a video.";
+  return error instanceof Error ? error.message : "Camera access failed. Import a video instead.";
 }
 
 function normaliseField(value: unknown) {

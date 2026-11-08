@@ -23,12 +23,14 @@ import {
 } from "@/lib/survey-utils";
 import { moduleForSurveyType, normaliseEnabledModules, type SurveyModuleKey } from "@/lib/surveys/schema";
 import { combineSurveyMeasurements, manualMeasurementNotes } from "@/lib/survey/manualMeasurements";
+import { PhotoUploadButton } from "@/components/forms/photo-upload";
 
 type Props = {
   jobId: string;
   roofType: RoofType;
   surveyType: SurveyType;
   initialSurvey?: SurveyRecord | null;
+  photoCount: number;
 };
 
 type TakeoffMeasurements = {
@@ -741,8 +743,11 @@ function SpecialistSurveyBody({
   return <SpecialistSectionOther onChange={(next) => onChange({ ...adaptiveSections, other: next })} value={adaptiveSections.other ?? {}} />;
 }
 
-export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props) {
+const SURVEY_STEPS = ["Essentials", "Roof areas", "Measurements", "Photos", "Review"] as const;
+
+export function SurveyForm({ jobId, roofType, surveyType, initialSurvey, photoCount }: Props) {
   const router = useRouter();
+  const [step, setStep] = useState(0);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -782,6 +787,15 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
   const initialDraft = useRef(draftData);
   const draftRef = useRef({ data: draftData, checked: draftChecked, recovery: recoveryDraft });
   draftRef.current = { data: draftData, checked: draftChecked, recovery: recoveryDraft };
+
+  function goToStep(next: number) {
+    setStep(next);
+    window.requestAnimationFrame(() => {
+      const section = document.getElementById(`survey-step-${next}`);
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: "start" });
+    });
+  }
 
   useEffect(() => {
     try { setRecoveryDraft(localStorage.getItem(draftKey)); }
@@ -866,9 +880,27 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
   return (
     <form
       className="stack"
+      noValidate
       onSubmit={async (event) => {
         event.preventDefault();
         if (savingRef.current || recoveryDraft || (staleDraft && !staleAcknowledged)) return;
+        const missingField = !formState.surveyor_name.trim() ? "survey-surveyor" : !formState.problem_observed.trim() ? "survey-problem" : !formState.recommended_works.trim() ? "survey-works" : null;
+        if (missingField) {
+          setStep(0);
+          setError("Complete the surveyor, problem observed and recommended works before saving to the job. You can save a device draft in the meantime.");
+          window.requestAnimationFrame(() => document.getElementById(missingField)?.focus());
+          return;
+        }
+        const invalidField = Array.from(event.currentTarget.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input, textarea, select"))
+          .find((field) => field.willValidate && !field.checkValidity());
+        if (invalidField) {
+          const panelId = invalidField.closest("[id^='survey-step-']")?.id;
+          const invalidStep = Number(panelId?.replace("survey-step-", ""));
+          if (panelId && Number.isInteger(invalidStep)) setStep(invalidStep);
+          setError("Check the highlighted answer before saving to the job.");
+          window.requestAnimationFrame(() => { invalidField.focus(); invalidField.reportValidity(); });
+          return;
+        }
         setError(null);
         setSaved(false);
         savingRef.current = true;
@@ -929,14 +961,61 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
     >
       {recoveryDraft ? <div className="card p-5" role="status"><p className="font-semibold">A survey draft was found on this device.</p><p className="mt-2 text-sm text-[var(--muted)]">Recover it to review your changes, or discard the device copy. Drafts may contain customer details.</p><div className="mt-3 flex flex-wrap gap-3"><button className="button-primary" onClick={restoreDraft} type="button">Recover draft</button><button className="button-ghost" onClick={discardDraft} type="button">Discard device draft</button></div></div> : null}
       {staleDraft ? <label className="card flex items-start gap-3 p-4 text-sm"><input type="checkbox" checked={staleAcknowledged} onChange={(event) => setStaleAcknowledged(event.target.checked)} /><span>This device draft is older than the saved survey. I have compared it and understand saving may replace newer answers.</span></label> : null}
+      <nav aria-label="Survey sections" className="px-4 pt-4 sm:px-5">
+        <p className="mb-3 text-sm font-semibold text-[var(--text-primary)]">Section {step + 1} of {SURVEY_STEPS.length}: {SURVEY_STEPS[step]}</p>
+        <ol className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          {SURVEY_STEPS.map((label, index) => (
+            <li key={label}>
+              <button aria-current={step === index ? "step" : undefined} className={`min-h-11 w-full rounded-xl border px-3 py-2 text-left text-xs font-semibold ${step === index ? "border-[var(--gold)] bg-[var(--gold-bg)] text-[var(--gold)]" : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-second)]"}`} onClick={() => goToStep(index)} type="button">
+                <span aria-hidden="true" className="mr-2">{index + 1}</span>{label}
+              </button>
+            </li>
+          ))}
+        </ol>
+        <p className="mt-3 text-xs text-[var(--text-muted)]">Move between sections at any time. Your answers stay in place.</p>
+        <div aria-live="polite" className="mt-2 space-y-1">
+          {saved ? <p className="text-sm text-[var(--stage-active-text)]">Survey saved to the job record.</p> : null}
+          {error ? <p className="text-sm text-[var(--stage-alert-text)]">{error}</p> : null}
+          {draftMessage ? <p className="text-xs text-[var(--text-muted)]">{draftMessage}</p> : null}
+        </div>
+      </nav>
       <fieldset className="stack min-w-0" disabled={!draftChecked || saving || Boolean(recoveryDraft)}>
+      <div aria-label="Essentials" className="scroll-mt-24" hidden={step !== 0} id="survey-step-0" role="region" tabIndex={-1}><div className="stack">
       <div className="card p-5">
-        <p className="section-kicker text-[0.65rem] uppercase">Survey Sections</p>
+        <p className="section-kicker text-[0.65rem] uppercase">Essentials</p>
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <TextField id="survey-surveyor" label="Surveyor" required onChange={(next) => setFormState((current) => ({ ...current, surveyor_name: next }))} value={formState.surveyor_name} />
+          <ConditionButtons label="Overall Condition" onChange={(next) => setFormState((current) => ({ ...current, roof_condition: next }))} value={formState.roof_condition} />
+          <TextField id="survey-problem" hint="Main issue the customer called about." label="Problem Observed" required multiline onChange={(next) => setFormState((current) => ({ ...current, problem_observed: next }))} placeholder="What did you find on site?" value={formState.problem_observed} />
+          <TextField label="Suspected Cause" multiline onChange={(next) => setFormState((current) => ({ ...current, suspected_cause: next }))} placeholder="What looks to be causing the issue?" value={formState.suspected_cause} />
+          <TextField id="survey-works" hint="This feeds directly into the quote engine." label="Recommended Works" required multiline onChange={(next) => setFormState((current) => ({ ...current, recommended_works: next }))} placeholder="What works do you recommend?" value={formState.recommended_works} />
+        </div>
+        <details className="mt-5 rounded-xl border border-[var(--border)] p-4">
+          <summary className="cursor-pointer font-semibold text-[var(--text-primary)]">Access, safety and additional notes</summary>
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <TextField label="Access Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, access_notes: next }))} placeholder="Parking, neighbours, conservatories, ladders..." value={formState.access_notes} />
+          <TextField hint="Use the customer's own wording where possible." label="Customer Concerns" multiline onChange={(next) => setFormState((current) => ({ ...current, customer_concerns: next }))} placeholder="Anything the customer wants priced or explained?" value={formState.customer_concerns} />
+          <TextField label="Weather Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, weather_notes: next }))} placeholder="Conditions during survey." value={formState.weather_notes} />
+          <TextField label="Safety Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, safety_notes: next }))} placeholder="Any hazards or controls needed." value={formState.safety_notes} />
+          <TextField label="Voice Note Transcript" multiline onChange={(next) => setFormState((current) => ({ ...current, voice_note_transcript: next }))} placeholder="Optional dictated notes from site." value={formState.voice_note_transcript} />
+          <TextField label="Other Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, raw_notes: next }))} placeholder="Anything else that should stay on the job file." value={formState.raw_notes} />
+          <TextField label="Scaffold Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, scaffold_notes: next }))} placeholder="Front, rear, tower access, edge protection..." value={formState.scaffold_notes} />
+          <ToggleField checked={scaffoldRequired} hint={scaffoldRequired === null ? "Not assessed — click to mark required, or leave unassessed." : "Will scaffolding be needed?"} label="Scaffold Required" onChange={setScaffoldRequired} />
+          </div>
+        </details>
+      </div>
+
+      </div></div>
+
+      <div aria-label="Roof areas" className="scroll-mt-24" hidden={step !== 1} id="survey-step-1" role="region" tabIndex={-1}><div className="stack">
+      <div className="card p-5">
+        <p className="section-kicker text-[0.65rem] uppercase">Choose roof areas</p>
         <p className="mt-2 text-sm text-[var(--muted)]">Choose one primary section and activate every additional roof area or work type covered by this site visit.</p>
         <p className="mt-4 label">Primary section</p>
-        <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        <div className="mt-4 grid grid-cols-2 gap-2 md:gap-3 xl:grid-cols-5">
           {SURVEY_META.map((item) => (
             <button
+              aria-pressed={selectedSurveyType === item.type}
               className={`rounded-2xl border p-4 text-left transition ${
                 selectedSurveyType === item.type
                   ? "border-[var(--gold)] bg-[rgba(212,175,55,0.14)]"
@@ -953,12 +1032,12 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
             >
               <p className="section-kicker text-[0.58rem] uppercase">{item.icon}</p>
               <p className="mt-2 text-sm font-semibold text-[var(--text)]">{item.type}</p>
-              <p className="mt-1 text-xs text-[var(--muted)]">{item.description}</p>
+              <p className="mt-1 hidden text-xs text-[var(--muted)] sm:block">{item.description}</p>
             </button>
           ))}
         </div>
         <p className="mt-5 label">Active sections</p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        <div className="mt-3 grid grid-cols-2 gap-2 md:gap-3 xl:grid-cols-5">
           {SURVEY_META.map((item) => {
             const module = moduleForSurveyType(item.type);
             const primary = item.type === selectedSurveyType;
@@ -990,33 +1069,6 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
               ))}
             </select>
           </div>
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4">
-            <p className="label">Measurement Summary</p>
-            <p className="mt-2 text-sm text-[var(--text)]">{measurementsSummary || "The app will build a measured summary as you fill out the specialist section."}</p>
-          </div>
-        </div>
-      </div>
-
-      <div className="card p-5">
-        <p className="section-kicker text-[0.65rem] uppercase">Core Survey</p>
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <TextField label="Surveyor" required onChange={(next) => setFormState((current) => ({ ...current, surveyor_name: next }))} value={formState.surveyor_name} />
-          <ConditionButtons label="Overall Condition" onChange={(next) => setFormState((current) => ({ ...current, roof_condition: next }))} value={formState.roof_condition} />
-          <TextField hint="Main issue the customer called about." label="Problem Observed" required multiline onChange={(next) => setFormState((current) => ({ ...current, problem_observed: next }))} placeholder="What did you find on site?" value={formState.problem_observed} />
-          <TextField label="Suspected Cause" multiline onChange={(next) => setFormState((current) => ({ ...current, suspected_cause: next }))} placeholder="What looks to be causing the issue?" value={formState.suspected_cause} />
-          <TextField hint="This feeds directly into the quote engine." label="Recommended Works" required multiline onChange={(next) => setFormState((current) => ({ ...current, recommended_works: next }))} placeholder="What works do you recommend?" value={formState.recommended_works} />
-          <TextField hint="Used only if you need to add your own manual summary." label="Manual Measurement Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, measurements: next }))} placeholder="Any extra measurements or note corrections..." value={formState.measurements} />
-          <TextField label="Access Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, access_notes: next }))} placeholder="Parking, neighbours, conservatories, ladders..." value={formState.access_notes} />
-          <TextField hint="Use the customer's own wording where possible." label="Customer Concerns" multiline onChange={(next) => setFormState((current) => ({ ...current, customer_concerns: next }))} placeholder="Anything the customer wants priced or explained?" value={formState.customer_concerns} />
-          <TextField label="Weather Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, weather_notes: next }))} placeholder="Conditions during survey." value={formState.weather_notes} />
-          <TextField label="Safety Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, safety_notes: next }))} placeholder="Any hazards or controls needed." value={formState.safety_notes} />
-          <TextField label="Voice Note Transcript" multiline onChange={(next) => setFormState((current) => ({ ...current, voice_note_transcript: next }))} placeholder="Optional dictated notes from site." value={formState.voice_note_transcript} />
-          <TextField label="Other Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, raw_notes: next }))} placeholder="Anything else that should stay on the job file." value={formState.raw_notes} />
-          <TextField label="Scaffold Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, scaffold_notes: next }))} placeholder="Front, rear, tower access, edge protection..." value={formState.scaffold_notes} />
-        </div>
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <ToggleField checked={scaffoldRequired} hint={scaffoldRequired === null ? "Not assessed — click to mark required, or leave unassessed." : "Will scaffolding be needed?"} label="Scaffold Required" onChange={setScaffoldRequired} />
-          <ToggleField checked={noPhotoConfirmation} hint={noPhotoConfirmation === null ? "Not confirmed — click to confirm readiness without photos." : "Use this only when the survey is complete but photos are not available."} label="Ready For Quote Without Photos" onChange={setNoPhotoConfirmation} />
         </div>
       </div>
 
@@ -1029,13 +1081,64 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
         <SpecialistSurveyBody key={module} jobId={jobId} adaptiveSections={adaptiveSections} onChange={setAdaptiveSections} selectedSurveyType={MODULE_TO_SURVEY_TYPE[module]} />
       ))}
 
-      <div className="card sticky bottom-[calc(var(--bottomnav-height)+1rem+env(safe-area-inset-bottom))] z-10 p-5 lg:bottom-4">
+      </div></div>
+
+      <div aria-label="Measurements" className="scroll-mt-24" hidden={step !== 2} id="survey-step-2" role="region" tabIndex={-1}><div className="stack">
+      <div className="card space-y-4 p-5">
+        <div>
+          <p className="section-kicker text-[0.65rem] uppercase">Measurements</p>
+          <p className="mt-2 text-sm text-[var(--muted)]">Enter roof dimensions in the relevant roof area. The calculated summary appears here; add any extra notes below.</p>
+        </div>
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-deep)] p-4">
+          <p className="label">Calculated summary</p>
+          <p className="mt-2 text-sm text-[var(--text)]">{measurementsSummary || "No calculated measurements yet."}</p>
+        </div>
+        <button className="button-ghost" onClick={() => goToStep(1)} type="button">Open roof areas and dimensions</button>
+          <TextField hint="Used only if you need to add your own manual summary." label="Manual Measurement Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, measurements: next }))} placeholder="Any extra measurements or note corrections..." value={formState.measurements} />
+      </div>
+      </div></div>
+
+      <div aria-label="Photos" className="scroll-mt-24" hidden={step !== 3} id="survey-step-3" role="region" tabIndex={-1} onKeyDown={(event) => { if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type === "text") event.preventDefault(); }}><div className="stack">
+      <div className="card space-y-4 p-5">
+        <div>
+          <p className="section-kicker text-[0.65rem] uppercase">Photos</p>
+          <p className="mt-2 text-sm text-[var(--muted)]">Add site photos to the job file. Uploads are saved separately from survey answers.</p>
+        </div>
+        <PhotoUploadButton jobId={jobId} />
+          <ToggleField checked={noPhotoConfirmation} hint={noPhotoConfirmation === null ? "Not confirmed — click to confirm readiness without photos." : "Use this only when the survey is complete but photos are not available."} label="Ready For Quote Without Photos" onChange={setNoPhotoConfirmation} />
+      </div>
+      </div></div>
+
+      <div aria-label="Review" className="scroll-mt-24" hidden={step !== 4} id="survey-step-4" role="region" tabIndex={-1}><div className="stack">
+      <div className="card space-y-4 p-5">
+        <div>
+          <p className="section-kicker text-[0.65rem] uppercase">Review before saving</p>
+          <h2 className="mt-2 text-xl font-semibold">Check your survey</h2>
+          <p className="mt-2 text-sm text-[var(--muted)]">Return to any section to make changes. Saving sends the survey answers to the job.</p>
+        </div>
+        <dl className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl border border-[var(--border)] p-4"><dt className="label">Surveyor</dt><dd className="mt-2 text-sm text-[var(--text-primary)]">{formState.surveyor_name.trim() || "Required"}</dd></div>
+          <div className="rounded-xl border border-[var(--border)] p-4"><dt className="label">Roof areas</dt><dd className="mt-2 text-sm text-[var(--text-primary)]">{enabledModules.map((module) => MODULE_TO_SURVEY_TYPE[module]).join(", ") || "None selected"}</dd></div>
+          <div className="rounded-xl border border-[var(--border)] p-4"><dt className="label">Problem observed</dt><dd className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{formState.problem_observed.trim() || "Required"}</dd></div>
+          <div className="rounded-xl border border-[var(--border)] p-4"><dt className="label">Recommended works</dt><dd className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{formState.recommended_works.trim() || "Required"}</dd></div>
+          <div className="rounded-xl border border-[var(--border)] p-4"><dt className="label">Measurements</dt><dd className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--text-primary)]">{[measurementsSummary, formState.measurements.trim()].filter(Boolean).join(" · ") || "No measurements recorded"}</dd></div>
+          <div className="rounded-xl border border-[var(--border)] p-4"><dt className="label">Photos on job</dt><dd className="mt-2 text-sm text-[var(--text-primary)]">{photoCount} saved photo{photoCount === 1 ? "" : "s"}. Uploads save separately.</dd></div>
+        </dl>
+        <p className="text-xs text-[var(--text-muted)]">This summary highlights key answers; check the other sections for all site details and safety notes.</p>
+      </div>
+      </div></div>
+
+      <div className="flex flex-wrap justify-between gap-3 px-4 sm:px-5">
+        <button className="button-ghost min-h-11" disabled={step === 0} onClick={() => goToStep(step - 1)} type="button">Previous</button>
+        {step < SURVEY_STEPS.length - 1 ? <button className="button-secondary min-h-11" onClick={() => goToStep(step + 1)} type="button">Next: {SURVEY_STEPS[step + 1]}</button> : null}
+      </div>
+
+      <div className="card p-4 sm:p-5">
         <div className="flex flex-wrap items-center gap-3">
           <button className="button-primary" disabled={isPending || saving || (staleDraft && !staleAcknowledged)} type="submit">
             {saving || isPending ? "Saving Survey..." : initialSurvey ? "Update Survey" : "Save Survey"}
           </button>
           <button className="button-ghost" onClick={saveDeviceDraft} type="button">Save draft on this device</button>
-          <div aria-live="polite">{saved ? <p className="text-sm text-[#7ce3a6]">Survey saved to the job record.</p> : null}{error ? <p className="text-sm text-[#ff9a91]">{error}</p> : null}{draftMessage ? <p className="text-sm text-[var(--muted)]">{draftMessage}</p> : null}</div>
         </div>
       </div>
       </fieldset>

@@ -1,7 +1,6 @@
 import Link from "next/link";
 import type { Route } from "next";
 import { notFound } from "next/navigation";
-import { PhotoUploadButton } from "@/components/forms/photo-upload";
 import { AppShell } from "@/components/layout/app-shell";
 import { SurveyForm } from "@/components/forms/survey-form";
 import { SurveyImportPanel } from "@/components/forms/SurveyImportPanel";
@@ -43,19 +42,19 @@ export default async function SurveyPage({ params }: Props) {
           <div className="mt-4 grid gap-4 md:grid-cols-3">
             <div className="rounded-2xl border border-[var(--border)] p-4">
               <p className="label">Job Number</p>
-              <p className="text-white">{bundle.job.job_ref ?? "WR-J-TBC"}</p>
+              <p className="text-[var(--text-primary)]">{bundle.job.job_ref ?? "WR-J-TBC"}</p>
             </div>
             <div className="rounded-2xl border border-[var(--border)] p-4">
               <p className="label">Roof Type</p>
-              <p className="text-white">{bundle.job.roof_type ?? "Unknown"}</p>
+              <p className="text-[var(--text-primary)]">{bundle.job.roof_type ?? "Unknown"}</p>
             </div>
             <div className="rounded-2xl border border-[var(--border)] p-4">
               <p className="label">Job Type</p>
-              <p className="text-white">{bundle.job.job_type ?? "Unknown"}</p>
+              <p className="text-[var(--text-primary)]">{bundle.job.job_type ?? "Unknown"}</p>
             </div>
             <div className="rounded-2xl border border-[var(--border)] p-4">
               <p className="label">Customer</p>
-              <p className="text-white">{bundle.customer.full_name}</p>
+              <p className="text-[var(--text-primary)]">{bundle.customer.full_name}</p>
             </div>
           </div>
           </details>
@@ -75,21 +74,11 @@ export default async function SurveyPage({ params }: Props) {
               Roof Map
             </Link>
           </div>
-          <div className="border-b border-[var(--border)] bg-black/10 p-5">
-            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(320px,560px)] lg:items-start">
-              <div>
-                <p className="section-kicker text-[0.65rem] uppercase">Supporting Photos</p>
-                <p className="mt-2 text-sm text-[var(--muted)]">
-                  Add site photos while you fill out the survey. They stay on the job file and give the quote/review process better context.
-                </p>
-              </div>
-              <PhotoUploadButton jobId={bundle.job.id} />
-            </div>
-          </div>
           <SurveyForm
             key={bundle.survey?.updated_at ?? "new-survey"}
             initialSurvey={bundle.survey}
             jobId={bundle.job.id}
+            photoCount={bundle.photos.length}
             roofType={(bundle.job.roof_type as "Flat" | "Pitched" | "Slate" | "Tile" | "Fascia" | "Chimney" | "Mixed" | "Other") ?? "Other"}
             surveyType={(bundle.survey?.survey_type as "Flat Roof" | "Pitched / Tiled" | "Fascias / Soffits / Gutters" | "Chimney / Lead" | "Other / Misc") ?? "Other / Misc"}
           />

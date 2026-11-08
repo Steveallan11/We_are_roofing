@@ -80,11 +80,11 @@ export function JobTitleEditor({ jobId, jobRef, title }: Props) {
   }
 
   return (
-    <div className="rounded-2xl border border-[var(--border)] bg-black/20 p-3">
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-deep)] p-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <p className="section-kicker text-[0.58rem] uppercase">{jobRef ?? "Job title"}</p>
-          <h2 className="mt-2 font-condensed text-3xl leading-none text-white">{title}</h2>
+          <h2 className="mt-2 break-words font-condensed text-2xl leading-tight text-[var(--text-primary)] sm:text-3xl">{title}</h2>
         </div>
         <button className="button-ghost min-h-11 !px-4 !py-2 text-sm" onClick={() => setEditing(true)} type="button">
           Edit Title

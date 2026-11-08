@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { requireAdminApi } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { ensurePrivateStorageBucket, ensurePublicStorageBucket, getStoragePublicUrl, JOB_PHOTOS_BUCKET, SURVEY_FRAMES_BUCKET, SURVEY_VIDEOS_BUCKET } from "@/lib/storage";
+import { ensurePrivateStorageBucket, SURVEY_FRAMES_BUCKET, SURVEY_VIDEOS_BUCKET } from "@/lib/storage";
 import { extractFrames, type ExtractedFrame } from "@/lib/survey/frameExtractor";
 import { transcribeAudio } from "@/lib/survey/audioExtractor";
 import { analyseFramesWithOpenAI, buildReviewOnlyAnalysis } from "@/lib/survey/openaiVision";
@@ -27,52 +28,83 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, message: "Video survey preview completed." });
   }
 
-  const auth = await requireAdminApi();
-  if (!auth.ok) return auth.response;
+  const workerToken = process.env.SURVEY_WORKER_TOKEN;
+  const workerAuthorized = Boolean(workerToken && request.headers.get("x-survey-worker-token") === workerToken);
+  let createdBy: string | null = null;
+  if (!workerAuthorized) {
+    const auth = await requireAdminApi();
+    if (!auth.ok) return auth.response;
+    createdBy = auth.session.user.id;
+  }
 
   const supabase = createSupabaseAdminClient();
-  const payload = await readVideoPayload(request, supabase);
+  const payload = await readVideoPayload(request);
 
   if (!payload.ok) {
     return NextResponse.json({ ok: false, error: payload.error }, { status: 400 });
   }
 
   const { jobId, videos } = payload;
-  const { data: survey, error: createError } = await supabase
-    .from("surveys")
-    .insert({
-      job_id: jobId,
-      surveyor_name: "Andrew Bailey",
-      scaffold_required: false,
-      problem_observed: "Processing video survey",
-      recommended_works: "Pending analysis",
-      survey_type: "Other / Misc",
-      roof_type: "Other",
-      no_photo_confirmation: false,
-      source_type: "video",
-      processing_status: "processing"
-    })
-    .select("*")
-    .single();
-
-  if (createError || !survey) {
-    return NextResponse.json({ ok: false, error: createError?.message ?? "Unable to create survey record." }, { status: 500 });
+  const idempotencyKey = createHash("sha256").update(JSON.stringify(videos.map((video) => video.storagePath).sort())).digest("hex");
+  let survey: Record<string, any>;
+  let queueJobId: string | null = null;
+  if (workerAuthorized) {
+    queueJobId = request.headers.get("x-survey-processing-job") || null;
+    if (!queueJobId) return NextResponse.json({ ok: false, error: "Missing processing job id." }, { status: 400 });
+    const { data: queueJob, error: queueLookupError } = await supabase
+      .from("survey_video_processing_jobs").select("id,survey_id,job_id,state").eq("id", queueJobId).single();
+    if (queueLookupError || !queueJob || queueJob.job_id !== jobId || !queueJob.survey_id) {
+      return NextResponse.json({ ok: false, error: "Processing job could not be verified." }, { status: 404 });
+    }
+    queueJobId = queueJob.id;
+    const foundSurvey = await supabase.from("surveys").select("*").eq("id", queueJob.survey_id).single();
+    if (foundSurvey.error || !foundSurvey.data) return NextResponse.json({ ok: false, error: "Queued survey record is unavailable." }, { status: 404 });
+    survey = foundSurvey.data;
+    await supabase.from("surveys").update({ processing_status: "processing", processing_error: null, updated_at: new Date().toISOString() }).eq("id", survey.id);
+  } else {
+    const { data: existingJob } = await supabase.from("survey_video_processing_jobs")
+      .select("id,survey_id,state").eq("job_id", jobId).eq("idempotency_key", idempotencyKey).maybeSingle();
+    if (existingJob) {
+      return NextResponse.json({ ok: true, queued: true, processingJobId: existingJob.id, surveyId: existingJob.survey_id, state: existingJob.state }, { status: 202 });
+    }
+    const { data: createdSurvey, error: createError } = await supabase
+      .from("surveys")
+      .insert({ job_id: jobId, surveyor_name: "Andrew Bailey", scaffold_required: false,
+        problem_observed: "Processing video survey", recommended_works: "Pending analysis",
+        survey_type: "Other / Misc", roof_type: "Other", no_photo_confirmation: false,
+        source_type: "video", processing_status: "pending" })
+      .select("*").single();
+    if (createError || !createdSurvey) return NextResponse.json({ ok: false, error: createError?.message ?? "Unable to create survey record." }, { status: 500 });
+    survey = createdSurvey;
+    const { data: queued, error: queueError } = await supabase.from("survey_video_processing_jobs").insert({
+      job_id: jobId, survey_id: survey.id, video_inputs: videos, idempotency_key: idempotencyKey, state: "queued", created_by: createdBy
+    }).select("id,state").single();
+    if (queueError || !queued) {
+      const { data: racedJob } = await supabase.from("survey_video_processing_jobs")
+        .select("id,survey_id,state").eq("job_id", jobId).eq("idempotency_key", idempotencyKey).maybeSingle();
+      if (racedJob) {
+        await supabase.from("surveys").delete().eq("id", survey.id);
+        return NextResponse.json({ ok: true, queued: true, processingJobId: racedJob.id, surveyId: racedJob.survey_id, state: racedJob.state }, { status: 202 });
+      }
+      await supabase.from("surveys").update({ processing_status: "failed", processing_error: queueError?.message || "Unable to queue processing." }).eq("id", survey.id);
+      return NextResponse.json({ ok: false, error: queueError?.message || "Unable to queue video processing." }, { status: 500 });
+    }
+    return NextResponse.json({ ok: true, queued: true, processingJobId: queued.id, surveyId: survey.id, state: "queued" }, { status: 202 });
   }
+  if (!survey) return NextResponse.json({ ok: false, error: "Survey record could not be loaded." }, { status: 500 });
 
   try {
-    const [videoBucket, frameBucket, jobPhotoBucket] = await Promise.all([
+    const [videoBucket, frameBucket] = await Promise.all([
       ensurePrivateStorageBucket(supabase, SURVEY_VIDEOS_BUCKET),
-      ensurePrivateStorageBucket(supabase, SURVEY_FRAMES_BUCKET),
-      ensurePublicStorageBucket(supabase, JOB_PHOTOS_BUCKET)
+      ensurePrivateStorageBucket(supabase, SURVEY_FRAMES_BUCKET)
     ]);
 
-    const bucketError = [videoBucket, frameBucket, jobPhotoBucket].find((result) => !result.ok);
+    const bucketError = [videoBucket, frameBucket].find((result) => !result.ok);
     if (bucketError && !bucketError.ok) {
       throw new Error(bucketError.error);
     }
 
     const framePaths: string[] = [];
-    const photoInserts: Array<Record<string, unknown>> = [];
     const allFrames: ExtractedFrame[] = [];
     const transcriptParts: string[] = [];
     const videoFailures: string[] = [];
@@ -81,7 +113,9 @@ export async function POST(request: Request) {
     for (const video of videos) {
       const label = video.label || "Survey video";
       const safeLabel = slugify(label);
+      const videoKey = createHash("sha256").update(video.storagePath).digest("hex").slice(0, 12);
       const videoLog: Record<string, unknown> = {
+        processing_job_id: queueJobId,
         survey_id: survey.id,
         job_id: jobId,
         storage_path: video.storagePath,
@@ -93,6 +127,25 @@ export async function POST(request: Request) {
       };
 
       try {
+        if (queueJobId) {
+          const prior = await supabase.from("survey_videos").select("frame_paths,transcript,frames_extracted,status")
+            .eq("processing_job_id", queueJobId).eq("storage_path", video.storagePath).eq("status", "complete").maybeSingle();
+          const priorVideo = prior.data;
+          const priorPaths = Array.isArray(priorVideo?.frame_paths) ? priorVideo.frame_paths.map(String) : [];
+          if (!prior.error && priorVideo && priorPaths.length > 0) {
+            for (const path of priorPaths) {
+              const frameDownload = await supabase.storage.from(SURVEY_FRAMES_BUCKET).download(path);
+              if (frameDownload.error || !frameDownload.data) throw new Error(frameDownload.error?.message || "A previously extracted private frame could not be restored.");
+              const buffer = Buffer.from(await frameDownload.data.arrayBuffer());
+              const timestamp = Number(path.match(/-(\d+)s\.jpg$/)?.[1] || 0);
+              allFrames.push({ buffer, base64: buffer.toString("base64"), timestamp, filename: path.split("/").at(-1) || path, label, width: null, height: null });
+              framePaths.push(path);
+            }
+            if (priorVideo.transcript) transcriptParts.push(`[${label}]\n${priorVideo.transcript}`);
+            await insertSurveyVideoLog(supabase, { ...videoLog, frames_extracted: priorPaths.length, frame_paths: priorPaths, transcript: priorVideo.transcript || null, status: "complete" });
+            continue;
+          }
+        }
         const download = await supabase.storage.from(SURVEY_VIDEOS_BUCKET).download(video.storagePath);
         if (download.error || !download.data) {
           throw new Error(download.error?.message || `Could not download ${label}.`);
@@ -107,38 +160,16 @@ export async function POST(request: Request) {
         });
 
         for (const [frameIndex, frame] of frames.entries()) {
-          const frameStoragePath = `${jobId}/${survey.id}/${safeLabel}-frame-${frameIndex + 1}-${frame.timestamp}s.jpg`;
-          const publicFramePath = `${jobId}/${survey.id}/job-photo-${safeLabel}-frame-${frameIndex + 1}-${frame.timestamp}s.jpg`;
-
-          const [privateUpload, publicUpload] = await Promise.all([
-            supabase.storage.from(SURVEY_FRAMES_BUCKET).upload(frameStoragePath, frame.buffer, {
-              contentType: "image/jpeg",
-              upsert: true
-            }),
-            supabase.storage.from(JOB_PHOTOS_BUCKET).upload(publicFramePath, frame.buffer, {
-              contentType: "image/jpeg",
-              upsert: true
-            })
-          ]);
+          const frameStoragePath = `${jobId}/${survey.id}/${safeLabel}-${videoKey}-frame-${frameIndex + 1}-${frame.timestamp}s.jpg`;
+          const privateUpload = await supabase.storage.from(SURVEY_FRAMES_BUCKET).upload(frameStoragePath, frame.buffer, {
+            contentType: "image/jpeg",
+            upsert: true
+          });
 
           if (privateUpload.error) {
             throw new Error(privateUpload.error.message);
           }
-          if (publicUpload.error) {
-            throw new Error(publicUpload.error.message);
-          }
-
           framePaths.push(frameStoragePath);
-          photoInserts.push({
-            job_id: jobId,
-            survey_id: survey.id,
-            storage_path: publicFramePath,
-            public_url: getStoragePublicUrl(supabase, JOB_PHOTOS_BUCKET, publicFramePath),
-            photo_type: "General",
-            caption: `[${label}] Video frame - ${frame.timestamp}s`,
-            file_size: frame.buffer.length,
-            mime_type: "image/jpeg"
-          });
         }
 
         allFrames.push(...frames);
@@ -151,6 +182,7 @@ export async function POST(request: Request) {
         await insertSurveyVideoLog(supabase, {
           ...videoLog,
           frames_extracted: frames.length,
+          frame_paths: framePaths.slice(-frames.length),
           transcript,
           status: "complete"
         });
@@ -215,10 +247,12 @@ export async function POST(request: Request) {
       updated_at: new Date().toISOString()
     };
 
-    await supabase.from("surveys").update(updatedSurvey).eq("id", survey.id);
+    const { error: surveyUpdateError } = await supabase.from("surveys").update(updatedSurvey).eq("id", survey.id);
+    if (surveyUpdateError) throw new Error(`Survey results could not be saved: ${surveyUpdateError.message}`);
 
-    if (photoInserts.length > 0) {
-      await supabase.from("job_photos").insert(photoInserts);
+    if (queueJobId) {
+      const { error: completedJobError } = await supabase.from("survey_video_processing_jobs").update({ state: "completed", completed_at: new Date().toISOString(), updated_at: new Date().toISOString(), error_message: null }).eq("id", queueJobId);
+      if (completedJobError) throw new Error(`Processing completion could not be recorded: ${completedJobError.message}`);
     }
 
     await supabase
@@ -252,11 +286,27 @@ export async function POST(request: Request) {
       })
       .eq("id", survey.id);
 
+    if (queueJobId) await supabase.from("survey_video_processing_jobs").update({ state: "recoverable", error_message: message, updated_at: new Date().toISOString() }).eq("id", queueJobId);
+
     return NextResponse.json({ ok: false, error: message, surveyId: survey.id }, { status: 500 });
   }
 }
 
-async function readVideoPayload(request: Request, supabase: AdminSupabaseClient): Promise<{ ok: true; jobId: string; videos: StoredVideoInput[] } | { ok: false; error: string }> {
+export async function GET(request: Request) {
+  const auth = await requireAdminApi();
+  if (!auth.ok) return auth.response;
+  const id = new URL(request.url).searchParams.get("id");
+  if (!id) return NextResponse.json({ ok: false, error: "Processing job id is required." }, { status: 400 });
+  const supabase = createSupabaseAdminClient();
+  const { data: task, error } = await supabase.from("survey_video_processing_jobs")
+    .select("id,job_id,survey_id,state,attempt_count,error_message,updated_at,completed_at")
+    .eq("id", id).maybeSingle();
+  if (error || !task) return NextResponse.json({ ok: false, error: error?.message || "Processing job not found." }, { status: 404 });
+  const survey = task.survey_id ? await supabase.from("surveys").select("*").eq("id", task.survey_id).maybeSingle() : null;
+  return NextResponse.json({ ok: true, job: task, survey: survey?.data ?? null });
+}
+
+async function readVideoPayload(request: Request): Promise<{ ok: true; jobId: string; videos: StoredVideoInput[] } | { ok: false; error: string }> {
   const contentType = request.headers.get("content-type") || "";
 
   if (contentType.includes("application/json")) {
@@ -289,51 +339,14 @@ async function readVideoPayload(request: Request, supabase: AdminSupabaseClient)
       videos: cleanVideos
     };
   }
-
-  const formData = await request.formData();
-  const videoFile = formData.get("video");
-  const jobId = String(formData.get("jobId") || "");
-  const durationSec = Number(formData.get("durationSec") || 0);
-
-  if (!(videoFile instanceof File) || !jobId) {
-    return { ok: false, error: "Missing video file or job id." };
-  }
-
-  const bucket = await ensurePrivateStorageBucket(supabase, SURVEY_VIDEOS_BUCKET);
-  if (!bucket.ok) {
-    return { ok: false, error: bucket.error };
-  }
-
-  const videoBuffer = Buffer.from(await videoFile.arrayBuffer());
-  const safeName = slugify(videoFile.name.replace(/\.[^.]+$/, "")) || "source";
-  const extension = extensionFromFile(videoFile.name, videoFile.type);
-  const storagePath = `${jobId}/legacy/${Date.now()}-${safeName}${extension}`;
-  const upload = await supabase.storage.from(SURVEY_VIDEOS_BUCKET).upload(storagePath, videoBuffer, {
-    contentType: videoFile.type || "video/webm",
-    upsert: true
-  });
-
-  if (upload.error) {
-    return { ok: false, error: upload.error.message };
-  }
-
-  return {
-    ok: true,
-    jobId,
-    videos: [
-      {
-        storagePath,
-        label: "Video 1",
-        fileName: videoFile.name,
-        fileSizeBytes: videoFile.size,
-        durationSec: durationSec > 0 ? durationSec : undefined
-      }
-    ]
-  };
+  return { ok: false, error: "Video files must be uploaded directly to private Storage using the resumable upload flow." };
 }
 
 async function insertSurveyVideoLog(supabase: AdminSupabaseClient, row: Record<string, unknown>) {
-  const { error } = await supabase.from("survey_videos").insert(row);
+  const query = row.processing_job_id
+    ? await supabase.from("survey_videos").upsert(row, { onConflict: "processing_job_id,storage_path" })
+    : await supabase.from("survey_videos").insert(row);
+  const { error } = query;
   if (error) {
     console.warn(`survey_videos log skipped: ${error.message}`);
   }
@@ -341,12 +354,4 @@ async function insertSurveyVideoLog(supabase: AdminSupabaseClient, row: Record<s
 
 function slugify(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "video";
-}
-
-function extensionFromFile(fileName: string, mimeType: string) {
-  const match = fileName.match(/\.[a-zA-Z0-9]+$/);
-  if (match) return match[0].toLowerCase();
-  if (mimeType.includes("quicktime")) return ".mov";
-  if (mimeType.includes("mp4")) return ".mp4";
-  return ".webm";
 }
