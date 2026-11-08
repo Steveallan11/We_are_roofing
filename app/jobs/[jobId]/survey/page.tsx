@@ -37,6 +37,7 @@ export default async function SurveyPage({ params }: Props) {
           <p className="mt-1 text-sm text-[var(--muted)]">{bundle.job.property_address}</p>
           <p className="mt-1 text-sm text-[var(--muted)]">{bundle.job.job_ref ?? "Job reference pending"}{bundle.survey?.updated_at ? ` · Last saved ${new Date(bundle.survey.updated_at).toLocaleString("en-GB", { timeZone: "Europe/London" })}` : " · No survey saved yet"}</p>
           <a className="button-primary mt-4" href="#survey-form">Continue manual survey</a>
+          {process.env.STRUCTURED_ROOF_REPORT_PREVIEW_ENABLED === "true" && bundle.survey ? <Link className="button-secondary mt-4 ml-2" href={`/jobs/${bundle.job.id}/survey/report/edit` as Route}>Edit roof report draft</Link> : null}
           <details className="mt-4"><summary className="cursor-pointer text-sm font-semibold text-[var(--gold-l)]">Other survey methods and job details</summary>
           <div className="mt-4"><SurveyTypePicker jobId={bundle.job.id} /></div>
           <div className="mt-4 grid gap-4 md:grid-cols-3">

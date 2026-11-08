@@ -2,6 +2,8 @@
 
 Recorded 2 November 2026 from the product owner's direction. This document adds requirements to the existing roadmap; it is not an implementation or release approval. Follow the master directive's phased, additive approach and preserve existing documents, quotation versions, finance records and customer-facing workflows.
 
+An internal, disabled-by-default draft editor increment has since been added locally. See `STRUCTURED_ROOF_REPORT_INCREMENT.md` for its limited scope and release gates; the wider outcomes and approval/versioning requirements below remain unfinished.
+
 ## Required outcomes
 
 - Produce a structured, editable roof report from a detailed survey or an AI-assisted video survey, using the existing customer, job, survey and evidence records.
