@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ROOF_TYPES, SURVEY_TYPES } from "@/lib/constants";
 import type {
@@ -22,6 +22,7 @@ import {
   calculatePitchedMetrics
 } from "@/lib/survey-utils";
 import { moduleForSurveyType, normaliseEnabledModules, type SurveyModuleKey } from "@/lib/surveys/schema";
+import { combineSurveyMeasurements, manualMeasurementNotes } from "@/lib/survey/manualMeasurements";
 
 type Props = {
   jobId: string;
@@ -93,7 +94,8 @@ function TextField({
   onChange,
   placeholder,
   multiline,
-  hint
+  hint,
+  required
 }: {
   id?: string;
   label: string;
@@ -102,14 +104,17 @@ function TextField({
   placeholder?: string;
   multiline?: boolean;
   hint?: string;
+  required?: boolean;
 }) {
+  const generatedId = useId();
+  const fieldId = id ?? generatedId;
   return (
     <div>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldLabel htmlFor={fieldId}>{label}{required ? " (required)" : ""}</FieldLabel>
       {multiline ? (
-        <textarea className="field min-h-24" id={id} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} value={value} />
+        <textarea className="field min-h-24" id={fieldId} required={required} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} value={value} />
       ) : (
-        <input className="field" id={id} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} value={value} />
+        <input className="field" id={fieldId} required={required} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} value={value} />
       )}
       {hint ? <p className="mt-1 text-xs text-[var(--dim)]">{hint}</p> : null}
     </div>
@@ -133,13 +138,15 @@ function NumberField({
   placeholder?: string;
   hint?: string;
 }) {
+  const generatedId = useId();
+  const fieldId = id ?? generatedId;
   return (
     <div>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldLabel htmlFor={fieldId}>{label}</FieldLabel>
       <div className="flex items-center gap-2">
         <input
           className="field flex-1"
-          id={id}
+          id={fieldId}
           inputMode="decimal"
           onChange={(event) => onChange(event.target.value)}
           placeholder={placeholder}
@@ -210,6 +217,7 @@ function ChipSelect({
           const active = selected.includes(option);
           return (
             <button
+              aria-pressed={active}
               className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
                 active
                   ? "border-[var(--gold)] bg-[rgba(212,175,55,0.14)] text-[var(--gold-l)]"
@@ -263,6 +271,7 @@ function ConditionButtons({
           const active = value === option;
           return (
             <button
+              aria-pressed={active}
               className={`rounded-xl border px-2 py-2 text-xs font-bold transition ${active ? styles[option] : "border-[var(--border)] bg-[var(--card)] text-[var(--dim)]"}`}
               key={option}
               onClick={() => onChange(active ? "" : option)}
@@ -737,6 +746,8 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [selectedSurveyType, setSelectedSurveyType] = useState<SurveyType>((initialSurvey?.survey_type as SurveyType) ?? surveyType);
   const [enabledModules, setEnabledModules] = useState<SurveyModuleKey[]>(
     normaliseEnabledModules(initialSurvey?.enabled_modules, initialSurvey?.survey_type ?? surveyType)
@@ -750,7 +761,7 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
     problem_observed: initialSurvey?.problem_observed ?? "",
     suspected_cause: initialSurvey?.suspected_cause ?? "",
     recommended_works: initialSurvey?.recommended_works ?? "",
-    measurements: initialSurvey?.measurements ?? "",
+    measurements: manualMeasurementNotes(initialSurvey?.measurements),
     access_notes: initialSurvey?.access_notes ?? "",
     customer_concerns: initialSurvey?.customer_concerns ?? "",
     weather_notes: initialSurvey?.weather_notes ?? "",
@@ -760,6 +771,67 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
     scaffold_notes: initialSurvey?.scaffold_notes ?? ""
   });
   const [adaptiveSections, setAdaptiveSections] = useState<SurveyAdaptiveSections>(defaultAdaptiveSections(initialSurvey));
+  const draftKey = `survey-draft-v1:${jobId}`;
+  const [draftChecked, setDraftChecked] = useState(false);
+  const [recoveryDraft, setRecoveryDraft] = useState<string | null>(null);
+  const [draftMessage, setDraftMessage] = useState<string | null>(null);
+  const [staleDraft, setStaleDraft] = useState(false);
+  const [staleAcknowledged, setStaleAcknowledged] = useState(false);
+  const [draftBase, setDraftBase] = useState(initialSurvey?.updated_at ?? null);
+  const draftData = JSON.stringify({ version: 1, baseUpdatedAt: draftBase, selectedSurveyType, selectedRoofType, enabledModules, scaffoldRequired, noPhotoConfirmation, formState, adaptiveSections });
+  const initialDraft = useRef(draftData);
+  const draftRef = useRef({ data: draftData, checked: draftChecked, recovery: recoveryDraft });
+  draftRef.current = { data: draftData, checked: draftChecked, recovery: recoveryDraft };
+
+  useEffect(() => {
+    try { setRecoveryDraft(localStorage.getItem(draftKey)); }
+    catch { setDraftMessage("Device draft storage is unavailable. Save before leaving this page."); }
+    setDraftChecked(true);
+  }, [draftKey]);
+
+  useEffect(() => {
+    if (!draftChecked || recoveryDraft || draftData === initialDraft.current) return;
+    setSaved(false);
+    const timer = window.setTimeout(() => {
+      try { localStorage.setItem(draftKey, draftData); setDraftMessage("Draft saved on this device. Save survey to sync it to the job."); }
+      catch { setDraftMessage("Could not save a draft on this device. Keep this page open and retry the survey save."); }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [draftChecked, recoveryDraft, draftData, draftKey]);
+
+  useEffect(() => {
+    function preserveDraft() {
+      const current = draftRef.current;
+      if (!current.checked || current.recovery || current.data === initialDraft.current) return;
+      try { localStorage.setItem(draftKey, current.data); } catch { /* Keep the existing copy if storage is unavailable. */ }
+    }
+    window.addEventListener("pagehide", preserveDraft);
+    return () => { window.removeEventListener("pagehide", preserveDraft); preserveDraft(); };
+  }, [draftKey]);
+
+  function saveDeviceDraft() {
+    try { localStorage.setItem(draftKey, draftData); setDraftMessage("Draft saved on this device. Save survey to sync it to the job."); }
+    catch { setDraftMessage("Could not save a draft on this device. Keep this page open and retry the survey save."); }
+  }
+
+  function restoreDraft() {
+    try {
+      const draft = JSON.parse(recoveryDraft ?? "") as { version: number; baseUpdatedAt: string | null; selectedSurveyType: SurveyType; selectedRoofType: RoofType; enabledModules: SurveyModuleKey[]; scaffoldRequired: boolean | null; noPhotoConfirmation: boolean | null; formState: typeof formState; adaptiveSections: SurveyAdaptiveSections };
+      if (draft.version !== 1 || !draft.formState || !draft.adaptiveSections || !Array.isArray(draft.enabledModules)) throw new Error("Invalid draft");
+      setSelectedSurveyType(draft.selectedSurveyType); setSelectedRoofType(draft.selectedRoofType); setEnabledModules(draft.enabledModules);
+      setScaffoldRequired(draft.scaffoldRequired); setNoPhotoConfirmation(draft.noPhotoConfirmation); setFormState(draft.formState); setAdaptiveSections(draft.adaptiveSections);
+      const stale = draft.baseUpdatedAt !== (initialSurvey?.updated_at ?? null);
+      setDraftBase(draft.baseUpdatedAt);
+      setStaleDraft(stale); setStaleAcknowledged(false);
+      setDraftMessage(stale ? "Recovered draft is based on an older survey. Compare it with the current job survey before saving." : "Draft recovered from this device. Review and save it to the job.");
+      setRecoveryDraft(null);
+    } catch { setDraftMessage("This device draft could not be read. It has been left on the device."); }
+  }
+
+  function discardDraft() {
+    try { localStorage.removeItem(draftKey); setRecoveryDraft(null); setDraftMessage(null); }
+    catch { setDraftMessage("The device draft could not be removed."); }
+  }
 
   const measurementsSummary = useMemo(() => {
     const parts: string[] = [];
@@ -796,9 +868,15 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
       className="stack"
       onSubmit={async (event) => {
         event.preventDefault();
+        if (savingRef.current || recoveryDraft || (staleDraft && !staleAcknowledged)) return;
         setError(null);
         setSaved(false);
+        savingRef.current = true;
+        setSaving(true);
 
+        let draftStored = false;
+        try {
+        try { localStorage.setItem(draftKey, draftData); draftStored = true; } catch { /* Saving online may still succeed. */ }
         const payload = {
           surveyor_name: formState.surveyor_name.trim(),
           access_notes: formState.access_notes.trim(),
@@ -808,7 +886,7 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
           problem_observed: formState.problem_observed.trim(),
           suspected_cause: formState.suspected_cause.trim(),
           recommended_works: formState.recommended_works.trim(),
-          measurements: measurementsSummary || formState.measurements.trim(),
+          measurements: combineSurveyMeasurements(measurementsSummary, formState.measurements),
           weather_notes: formState.weather_notes.trim(),
           safety_notes: formState.safety_notes.trim(),
           customer_concerns: formState.customer_concerns.trim(),
@@ -818,7 +896,8 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
           roof_type: selectedRoofType,
           enabled_modules: enabledModules,
           no_photo_confirmation: noPhotoConfirmation,
-          adaptive_sections: adaptiveSections
+          adaptive_sections: adaptiveSections,
+          expected_updated_at: initialSurvey?.updated_at ?? null
         };
 
         const response = await fetch(`/api/jobs/${jobId}/survey`, {
@@ -833,12 +912,24 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
           return;
         }
 
+        try { localStorage.removeItem(draftKey); } catch { /* The server save succeeded; leave any device copy for recovery. */ }
+        initialDraft.current = draftData;
+        setDraftMessage(null);
         setSaved(true);
         startTransition(() => {
           router.refresh();
         });
+        } catch {
+          setError(draftStored ? "Could not reach the server. Your device draft is available; check your connection and try again." : "Could not reach the server or save a device draft. Keep this page open and try again.");
+        } finally {
+          savingRef.current = false;
+          setSaving(false);
+        }
       }}
     >
+      {recoveryDraft ? <div className="card p-5" role="status"><p className="font-semibold">A survey draft was found on this device.</p><p className="mt-2 text-sm text-[var(--muted)]">Recover it to review your changes, or discard the device copy. Drafts may contain customer details.</p><div className="mt-3 flex flex-wrap gap-3"><button className="button-primary" onClick={restoreDraft} type="button">Recover draft</button><button className="button-ghost" onClick={discardDraft} type="button">Discard device draft</button></div></div> : null}
+      {staleDraft ? <label className="card flex items-start gap-3 p-4 text-sm"><input type="checkbox" checked={staleAcknowledged} onChange={(event) => setStaleAcknowledged(event.target.checked)} /><span>This device draft is older than the saved survey. I have compared it and understand saving may replace newer answers.</span></label> : null}
+      <fieldset className="stack min-w-0" disabled={!draftChecked || saving || Boolean(recoveryDraft)}>
       <div className="card p-5">
         <p className="section-kicker text-[0.65rem] uppercase">Survey Sections</p>
         <p className="mt-2 text-sm text-[var(--muted)]">Choose one primary section and activate every additional roof area or work type covered by this site visit.</p>
@@ -909,11 +1000,11 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
       <div className="card p-5">
         <p className="section-kicker text-[0.65rem] uppercase">Core Survey</p>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <TextField label="Surveyor" onChange={(next) => setFormState((current) => ({ ...current, surveyor_name: next }))} value={formState.surveyor_name} />
+          <TextField label="Surveyor" required onChange={(next) => setFormState((current) => ({ ...current, surveyor_name: next }))} value={formState.surveyor_name} />
           <ConditionButtons label="Overall Condition" onChange={(next) => setFormState((current) => ({ ...current, roof_condition: next }))} value={formState.roof_condition} />
-          <TextField hint="Main issue the customer called about." label="Problem Observed" multiline onChange={(next) => setFormState((current) => ({ ...current, problem_observed: next }))} placeholder="What did you find on site?" value={formState.problem_observed} />
+          <TextField hint="Main issue the customer called about." label="Problem Observed" required multiline onChange={(next) => setFormState((current) => ({ ...current, problem_observed: next }))} placeholder="What did you find on site?" value={formState.problem_observed} />
           <TextField label="Suspected Cause" multiline onChange={(next) => setFormState((current) => ({ ...current, suspected_cause: next }))} placeholder="What looks to be causing the issue?" value={formState.suspected_cause} />
-          <TextField hint="This feeds directly into the quote engine." label="Recommended Works" multiline onChange={(next) => setFormState((current) => ({ ...current, recommended_works: next }))} placeholder="What works do you recommend?" value={formState.recommended_works} />
+          <TextField hint="This feeds directly into the quote engine." label="Recommended Works" required multiline onChange={(next) => setFormState((current) => ({ ...current, recommended_works: next }))} placeholder="What works do you recommend?" value={formState.recommended_works} />
           <TextField hint="Used only if you need to add your own manual summary." label="Manual Measurement Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, measurements: next }))} placeholder="Any extra measurements or note corrections..." value={formState.measurements} />
           <TextField label="Access Notes" multiline onChange={(next) => setFormState((current) => ({ ...current, access_notes: next }))} placeholder="Parking, neighbours, conservatories, ladders..." value={formState.access_notes} />
           <TextField hint="Use the customer's own wording where possible." label="Customer Concerns" multiline onChange={(next) => setFormState((current) => ({ ...current, customer_concerns: next }))} placeholder="Anything the customer wants priced or explained?" value={formState.customer_concerns} />
@@ -938,15 +1029,16 @@ export function SurveyForm({ jobId, roofType, surveyType, initialSurvey }: Props
         <SpecialistSurveyBody key={module} jobId={jobId} adaptiveSections={adaptiveSections} onChange={setAdaptiveSections} selectedSurveyType={MODULE_TO_SURVEY_TYPE[module]} />
       ))}
 
-      <div className="card sticky bottom-4 z-10 p-5">
+      <div className="card sticky bottom-[calc(var(--bottomnav-height)+1rem+env(safe-area-inset-bottom))] z-10 p-5 lg:bottom-4">
         <div className="flex flex-wrap items-center gap-3">
-          <button className="button-primary" disabled={isPending} type="submit">
-            {isPending ? "Saving Survey..." : initialSurvey ? "Update Survey" : "Save Survey"}
+          <button className="button-primary" disabled={isPending || saving || (staleDraft && !staleAcknowledged)} type="submit">
+            {saving || isPending ? "Saving Survey..." : initialSurvey ? "Update Survey" : "Save Survey"}
           </button>
-          {saved ? <p className="text-sm text-[#7ce3a6]">Survey saved to the job record.</p> : null}
-          {error ? <p className="text-sm text-[#ff9a91]">{error}</p> : null}
+          <button className="button-ghost" onClick={saveDeviceDraft} type="button">Save draft on this device</button>
+          <div aria-live="polite">{saved ? <p className="text-sm text-[#7ce3a6]">Survey saved to the job record.</p> : null}{error ? <p className="text-sm text-[#ff9a91]">{error}</p> : null}{draftMessage ? <p className="text-sm text-[var(--muted)]">{draftMessage}</p> : null}</div>
         </div>
       </div>
+      </fieldset>
     </form>
   );
 }

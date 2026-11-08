@@ -463,6 +463,10 @@ export type MaterialRecord = MaterialLineItem & {
   margin_pct?: number | null;
   created_at?: string;
   updated_at?: string;
+  price_source_url?: string | null;
+  price_source_name?: string | null;
+  price_checked_at?: string | null;
+  price_basis?: string | null;
 };
 
 export type LabourRateRecord = {

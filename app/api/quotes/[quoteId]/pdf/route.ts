@@ -4,6 +4,7 @@ import { getJobBundle } from "@/lib/data";
 import { persistQuoteArtifacts } from "@/lib/quote-engine";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { canPersistToSupabase } from "@/lib/workflows";
+import { QUICK_QUOTE_MODEL, quickQuoteIssue } from "@/lib/quotes/quickQuote";
 
 type Props = {
   params: Promise<{ quoteId: string }>;
@@ -27,6 +28,11 @@ export async function POST(_request: Request, { params }: Props) {
   const { data: quote, error } = await supabase.from("quotes").select("*").eq("id", quoteId).single();
   if (error || !quote) {
     return NextResponse.json({ ok: false, error: error?.message ?? "Quote not found." }, { status: 404 });
+  }
+  const issue = quickQuoteIssue(quote);
+  if (issue) return NextResponse.json({ ok: false, error: issue }, { status: 400 });
+  if (quote.model_name === QUICK_QUOTE_MODEL && !["Approved", "Sent", "Accepted"].includes(quote.status)) {
+    return NextResponse.json({ ok: false, error: "Approve this Quick Quote before generating a customer PDF." }, { status: 400 });
   }
 
   const bundle = await getJobBundle(quote.job_id);

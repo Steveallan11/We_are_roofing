@@ -51,7 +51,7 @@ export default async function MaterialsPage({ params }: Props) {
           </div>
         </div>
 
-        <MaterialsEditor initialMaterials={bundle.materials} jobId={bundle.job.id} quoteId={bundle.quote?.id ?? null} suppliers={suppliers} />
+        <MaterialsEditor initialMaterials={bundle.materials} jobId={bundle.job.id} suppliers={suppliers} />
       </div>
     </AppShell>
   );

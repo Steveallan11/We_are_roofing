@@ -107,6 +107,7 @@ async function repriceZeroCostQuotes(businessId: string, rates: RateCardEntry[])
 
   let count = 0;
   for (const quote of ((quotes as QuoteRecord[] | null) ?? [])) {
+    if (quote.model_name === "manual-quick-quote") continue;
     const lines = quote.cost_breakdown ?? [];
     if (!lines.some((line) => Number(line.cost || 0) === 0)) continue;
 

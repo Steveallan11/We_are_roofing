@@ -58,6 +58,9 @@ export async function POST(request: Request, { params }: Props) {
   if (error || !quote) {
     return NextResponse.json({ ok: false, error: error?.message ?? "Quote not found." }, { status: 404 });
   }
+  if (quote.model_name === "manual-quick-quote") {
+    return NextResponse.json({ ok: false, error: "AI wording is not enabled for Quick Quotes yet. Edit this draft manually." }, { status: 409 });
+  }
 
   const bundle = await getJobBundle(quote.job_id);
   if (!bundle) {
@@ -81,7 +84,7 @@ export async function POST(request: Request, { params }: Props) {
     cost_breakdown: body.cost_breakdown?.length ? body.cost_breakdown : quote.cost_breakdown ?? []
   };
 
-  const wording = process.env.OPENAI_API_KEY ? await polishWithOpenAI({ bundle, draft, roofSurvey }) : buildFallbackWording(draft);
+  const wording = process.env.OPENCODE_API_KEY ? await polishWithOpenCode({ bundle, draft, roofSurvey }) : buildFallbackWording(draft);
   wording.customer_email_body = cleanCustomerEmailBody(wording.customer_email_body);
   const canUpdateCostBreakdown = draft.mode === "build_from_context" && Boolean(wording.cost_breakdown?.length);
   const nextCostBreakdown = canUpdateCostBreakdown ? (wording.cost_breakdown ?? []).map(normaliseQuoteCostLine) : draft.cost_breakdown.map(normaliseQuoteCostLine);
@@ -116,8 +119,8 @@ export async function POST(request: Request, { params }: Props) {
   return NextResponse.json({ ok: true, wording, quote: updatedQuote });
 }
 
-async function polishWithOpenAI(opts: { bundle: NonNullable<Awaited<ReturnType<typeof getJobBundle>>>; draft: PolishBody & { cost_breakdown: CostLineItem[] }; roofSurvey: Awaited<ReturnType<typeof getLatestRoofSurvey>> }) {
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+async function polishWithOpenCode(opts: { bundle: NonNullable<Awaited<ReturnType<typeof getJobBundle>>>; draft: PolishBody & { cost_breakdown: CostLineItem[] }; roofSurvey: Awaited<ReturnType<typeof getLatestRoofSurvey>> }) {
+  const client = new OpenAI({ apiKey: process.env.OPENCODE_API_KEY, baseURL: "https://opencode.ai/inference/openai/v1" });
   const measuredRows = opts.draft.cost_breakdown.map((line) => ({
     quote_section: line.quote_section,
     item: line.item,
@@ -187,7 +190,7 @@ ${JSON.stringify(
 )}`;
 
   const response = await client.responses.create({
-    model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
+    model: process.env.OPENCODE_MODEL || "glm-5.3",
     input: prompt,
     text: {
       format: {
@@ -281,7 +284,7 @@ function buildFallbackWording(draft: Partial<PolishedQuoteWording>): PolishedQuo
     customer_email_body: draft.customer_email_body || "Please find your roofing quotation ready for review. If you have any questions, reply here and we will be happy to help.",
     cost_breakdown: draft.cost_breakdown,
     missing_info: draft.missing_info ?? [],
-    pricing_notes: [...(draft.pricing_notes ?? []), "Wording polish fallback used because OPENAI_API_KEY is not configured."]
+    pricing_notes: [...(draft.pricing_notes ?? []), "Wording polish fallback used because OPENCODE_API_KEY is not configured."]
   };
 }
 

@@ -47,6 +47,9 @@ export async function POST(_: Request, { params }: Props) {
   if (jobResult.error || !jobResult.data) {
     return NextResponse.json({ ok: false, error: jobResult.error?.message ?? "Job not found." }, { status: 404 });
   }
+  if (existingQuoteResult.data?.model_name === "manual-quick-quote") {
+    return NextResponse.json({ ok: false, error: "Survey import into a Quick Quote is not available yet. Review the existing draft first." }, { status: 409 });
+  }
 
   const importedCostBreakdown = toQuoteCostBreakdown(bom);
   const hasSavedRates = Boolean(pricingRulesResult.data?.length);
@@ -124,8 +127,8 @@ export async function POST(_: Request, { params }: Props) {
     quoteId = data.id;
   }
 
-  await supabase.from("materials").delete().eq("job_id", survey.job_id).eq("quote_id", quoteId);
-  const materials = toMaterialRows(survey.job_id, quoteId ?? null, bom);
+  await supabase.from("materials").delete().eq("job_id", survey.job_id).eq("quote_id", quoteId).eq("origin", "survey_generated");
+  const materials = toMaterialRows(survey.job_id, quoteId ?? null, bom).map((row) => ({ ...row, origin: "survey_generated" }));
   if (materials.length > 0) {
     const { error } = await supabase.from("materials").insert(materials);
     if (error) {

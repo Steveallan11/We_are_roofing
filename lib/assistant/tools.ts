@@ -1,6 +1,11 @@
 import type { AssistantToolDefinition } from "@/lib/assistant/types";
 
 export const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
+  { type: "function", function: { name: "get_job_materials", description: "List a job's materials, IDs, timestamps and price evidence before editing.", parameters: { type: "object", required: ["job_ref"], properties: { job_ref: { type: "string" } } } } },
+  { type: "function", function: { name: "add_job_material", description: "Add one material to a job without replacing its list. Unit cost is GBP excluding VAT.", parameters: { type: "object", required: ["job_ref", "material"], properties: { job_ref: { type: "string" }, material: { type: "object", description: "Fields: item_name (required), category, quantity, unit, required_status, notes, supplier, unit_cost, vat_applicable, price_source_url, price_source_name, price_basis, price_checked_at." } } } } },
+  { type: "function", function: { name: "update_job_material", description: "Change fields on a material; first get its current ID and updated_at. Record a checked price with source URL, checked date and pack/VAT basis.", parameters: { type: "object", required: ["job_ref", "material_id", "expected_updated_at", "changes"], properties: { job_ref: { type: "string" }, material_id: { type: "string" }, expected_updated_at: { type: "string" }, changes: { type: "object", description: "Fields to change: item_name, category, quantity, unit, required_status, notes, supplier, unit_cost, vat_applicable, price_source_url, price_source_name, price_basis, price_checked_at." } } } } },
+  { type: "function", function: { name: "remove_job_material", description: "Remove a material after the user asks and confirms. First retrieve its ID and timestamp.", parameters: { type: "object", required: ["job_ref", "material_id", "expected_updated_at"], properties: { job_ref: { type: "string" }, material_id: { type: "string" }, expected_updated_at: { type: "string" } } } } },
+  { type: "function", function: { name: "search_material_prices", description: "Research UK supplier prices online with source citations. Results need supplier page and pack/VAT checks before saving; do not call them confirmed automatically.", parameters: { type: "object", required: ["query"], properties: { query: { type: "string" } } } } },
   {
     type: "function",
     function: {

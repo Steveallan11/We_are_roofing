@@ -13,6 +13,7 @@ import { createQuotePublicToken } from "@/lib/public-quote";
 import { getQuotePipelineValue } from "@/lib/quotes/value";
 import { cleanCustomerEmailBody, DEFAULT_QUOTE_EMAIL_MESSAGE } from "@/lib/quotes/email";
 import type { JobDocumentRecord } from "@/lib/types";
+import { quickQuoteIssue } from "@/lib/quotes/quickQuote";
 
 type Props = {
   params: Promise<{ quoteId: string }>;
@@ -54,6 +55,8 @@ export async function POST(request: Request, { params }: Props) {
   if (quote.status !== "Approved" && quote.status !== "Sent") {
     return NextResponse.json({ ok: false, error: "Quote must be approved before it can be sent." }, { status: 400 });
   }
+  const quickIssue = quickQuoteIssue(quote);
+  if (quickIssue) return NextResponse.json({ ok: false, error: quickIssue }, { status: 400 });
 
   const bundle = await getJobBundle(quote.job_id);
   if (!bundle) {

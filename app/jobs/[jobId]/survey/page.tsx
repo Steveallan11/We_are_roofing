@@ -2,7 +2,6 @@ import Link from "next/link";
 import type { Route } from "next";
 import { notFound } from "next/navigation";
 import { PhotoUploadButton } from "@/components/forms/photo-upload";
-import { QuoteActions } from "@/components/jobs/quote-actions";
 import { AppShell } from "@/components/layout/app-shell";
 import { SurveyForm } from "@/components/forms/survey-form";
 import { SurveyImportPanel } from "@/components/forms/SurveyImportPanel";
@@ -25,7 +24,6 @@ export default async function SurveyPage({ params }: Props) {
       subtitle="Capture the details needed for quoting and job overview: condition, measurements, access, likely cause, and what the customer is expecting."
       actions={
         <>
-          <QuoteActions customerEmail={bundle.customer.email} customerName={bundle.customer.full_name} jobId={bundle.job.id} jobTitle={bundle.job.job_title} quote={bundle.quote ?? null} />
           <Link className="button-ghost" href={`/jobs/${bundle.job.id}`}>
             Back to Job
           </Link>
@@ -33,17 +31,14 @@ export default async function SurveyPage({ params }: Props) {
       }
     >
       <div className="stack">
-        <SurveyImportPanel
-          jobId={bundle.job.id}
-          documents={bundle.documents
-            .filter((document) => ["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(document.mime_type ?? ""))
-            .map((document) => ({ id: document.id, display_name: document.display_name, mime_type: document.mime_type, document_type: document.document_type }))}
-        />
         <div className="card p-5">
-          <p className="section-kicker text-[0.65rem] uppercase">Survey Route</p>
-          <div className="mt-4">
-            <SurveyTypePicker jobId={bundle.job.id} />
-          </div>
+          <p className="section-kicker text-[0.65rem] uppercase">Site visit</p>
+          <h2 className="mt-2 text-lg font-semibold">{bundle.customer.full_name}</h2>
+          <p className="mt-1 text-sm text-[var(--muted)]">{bundle.job.property_address}</p>
+          <p className="mt-1 text-sm text-[var(--muted)]">{bundle.job.job_ref ?? "Job reference pending"}{bundle.survey?.updated_at ? ` · Last saved ${new Date(bundle.survey.updated_at).toLocaleString("en-GB", { timeZone: "Europe/London" })}` : " · No survey saved yet"}</p>
+          <a className="button-primary mt-4" href="#survey-form">Continue manual survey</a>
+          <details className="mt-4"><summary className="cursor-pointer text-sm font-semibold text-[var(--gold-l)]">Other survey methods and job details</summary>
+          <div className="mt-4"><SurveyTypePicker jobId={bundle.job.id} /></div>
           <div className="mt-4 grid gap-4 md:grid-cols-3">
             <div className="rounded-2xl border border-[var(--border)] p-4">
               <p className="label">Job Number</p>
@@ -62,9 +57,17 @@ export default async function SurveyPage({ params }: Props) {
               <p className="text-white">{bundle.customer.full_name}</p>
             </div>
           </div>
+          </details>
         </div>
 
-        <div className="card overflow-hidden">
+        <details className="card p-5"><summary className="cursor-pointer font-semibold">Fill survey from an existing roof report</summary><div className="mt-4"><SurveyImportPanel
+          jobId={bundle.job.id}
+          documents={bundle.documents
+            .filter((document) => ["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(document.mime_type ?? ""))
+            .map((document) => ({ id: document.id, display_name: document.display_name, mime_type: document.mime_type, document_type: document.document_type }))}
+        /></div></details>
+
+        <div className="card overflow-hidden" id="survey-form">
           <div className="flex border-b border-[var(--border)]">
             <div className="border-b-2 border-[var(--gold)] px-5 py-3 text-sm font-bold text-[var(--gold)]">Survey Form</div>
             <Link className="border-b-2 border-transparent px-5 py-3 text-sm font-semibold text-[var(--text-faint)] transition hover:text-[var(--gold)]" href={roofSurveyHref}>

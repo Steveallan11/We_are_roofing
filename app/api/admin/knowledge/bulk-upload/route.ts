@@ -4,7 +4,8 @@ import { getBusiness } from "@/lib/data";
 import { parseKnowledgeUpload, createSourceRecordId } from "@/lib/knowledge-upload";
 import { syncHistoricalQuotesToKnowledgeBase } from "@/lib/knowledge-sync";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { getStoragePublicUrl, JOB_DOCUMENTS_BUCKET, ensurePublicStorageBucket } from "@/lib/storage";
+import { JOB_DOCUMENTS_BUCKET, ensurePrivateStorageBucket } from "@/lib/storage";
+import { knowledgeFileUrl, knowledgePrivateUploadsEnabled } from "@/lib/knowledge-files";
 import { canPersistToSupabase } from "@/lib/workflows";
 
 export const runtime = "nodejs";
@@ -42,9 +43,13 @@ export async function POST(request: Request) {
   const auth = await requireAdminApi();
   if (!auth.ok) return auth.response;
 
+  if (!knowledgePrivateUploadsEnabled()) {
+    return NextResponse.json({ ok: false, error: "Knowledge file uploads are disabled until private storage is enabled." }, { status: 503 });
+  }
+
   const business = await getBusiness();
   const supabase = createSupabaseAdminClient();
-  const bucketResult = await ensurePublicStorageBucket(supabase, JOB_DOCUMENTS_BUCKET);
+  const bucketResult = await ensurePrivateStorageBucket(supabase, JOB_DOCUMENTS_BUCKET);
   if (!bucketResult.ok) {
     return NextResponse.json({ ok: false, error: bucketResult.error }, { status: 500 });
   }
@@ -65,10 +70,10 @@ export async function POST(request: Request) {
     };
 
     try {
-      const storagePath = `knowledge/uploads/${Date.now()}-${safeFileName(file.name)}`;
+      const storagePath = `knowledge/uploads/${Date.now()}-${crypto.randomUUID()}-${safeFileName(file.name)}`;
       const upload = await supabase.storage.from(JOB_DOCUMENTS_BUCKET).upload(storagePath, Buffer.from(await file.arrayBuffer()), {
         contentType: file.type || "application/octet-stream",
-        upsert: true
+        upsert: false
       });
 
       if (upload.error) {
@@ -77,7 +82,7 @@ export async function POST(request: Request) {
         continue;
       }
 
-      result.uploaded_url = getStoragePublicUrl(supabase, JOB_DOCUMENTS_BUCKET, storagePath);
+      result.uploaded_url = knowledgeFileUrl(request.url, storagePath);
       const parsed = await parseKnowledgeUpload(file);
       result.warning = parsed.warning;
       result.parsed = parsed.records.length;

@@ -15,6 +15,7 @@ import { DeleteJobAction } from "@/components/jobs/delete-job-action";
 import { JobMoneyTab } from "@/components/jobs/JobMoneyTab";
 import { JobStatusMenu } from "@/components/jobs/JobStatusMenu";
 import { JobTitleEditor } from "@/components/jobs/job-title-editor";
+import { JobWorkflowChoices } from "@/components/jobs/JobWorkflowChoices";
 import { PaymentSchedule } from "@/components/jobs/PaymentSchedule";
 import { ScheduleWorks } from "@/components/jobs/ScheduleWorks";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -80,6 +81,8 @@ export type JobDetailViewProps = {
   emailLogs: EmailLog[];
   activity?: ActivityRecord[];
   paymentSchedule: React.ComponentProps<typeof PaymentSchedule>["initialSchedule"];
+  workflowChoicesEnabled?: boolean;
+  quickQuoteEnabled?: boolean;
 };
 
 type TabId = "overview" | "survey" | "quote" | "work" | "money" | "files";
@@ -165,6 +168,9 @@ export function JobDetailView(props: JobDetailViewProps) {
             commercialLabel={commercialLabel}
             invoices={invoices}
             activity={activity ?? []}
+            quote={quote}
+            workflowChoicesEnabled={props.workflowChoicesEnabled}
+            quickQuoteEnabled={props.quickQuoteEnabled}
           />
         </TabsContent>
 
@@ -355,7 +361,10 @@ function OverviewTab({
   documents,
   commercialLabel,
   invoices,
-  activity
+  activity,
+  quote,
+  workflowChoicesEnabled,
+  quickQuoteEnabled
 }: {
   job: Job;
   customer: Customer;
@@ -364,6 +373,9 @@ function OverviewTab({
   commercialLabel: string;
   invoices: InvoiceRecord[];
   activity: ActivityRecord[];
+  quote?: QuoteRecord | null;
+  workflowChoicesEnabled?: boolean;
+  quickQuoteEnabled?: boolean;
 }) {
   const outstanding = invoices
     .filter((invoice) => !["Paid", "Void"].includes(invoice.status))
@@ -371,6 +383,7 @@ function OverviewTab({
   const nextDate = job.survey_date ?? job.start_date ?? job.follow_up_date;
   return (
     <div className="stack">
+      {workflowChoicesEnabled ? <JobWorkflowChoices jobId={job.id} hasSurvey={Boolean(survey)} hasQuote={Boolean(quote)} quickQuoteEnabled={quickQuoteEnabled} /> : null}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Stat
           label="Contact"
@@ -512,14 +525,14 @@ function QuoteTab({ job, quote }: { job: Job; quote?: QuoteRecord | null }) {
     return (
       <PageSection kicker="Quote" title="No quote draft saved yet">
         <p className="text-sm text-[var(--text-muted)]">
-          Generate a draft from the completed survey or open the quote workspace to start.
+          Generate the first draft from a saved survey, then review it in the quote workspace.
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <SmartButton variant="primary" size="md" href={`/jobs/${job.id}/survey`}>
-            Create from survey
+            Open survey
           </SmartButton>
           <SmartButton variant="ghost" size="md" href={`/jobs/${job.id}/quote`}>
-            Create quote manually
+            Open quote workspace
           </SmartButton>
         </div>
       </PageSection>

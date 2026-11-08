@@ -91,11 +91,11 @@ export async function generateQuoteFromBundle(
   historicalQuotes: HistoricalQuoteRecord[] = [],
   pricingRules: PricingRuleRecord[] = []
 ): Promise<GeneratedQuote & { model_name: string; prompt_version: string }> {
-  if (!process.env.OPENAI_API_KEY) {
+  if (!process.env.OPENCODE_API_KEY) {
     return buildFallbackQuote(bundle);
   }
 
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  const client = new OpenAI({ apiKey: process.env.OPENCODE_API_KEY, baseURL: "https://opencode.ai/inference/openai/v1" });
   const comparables = getComparableHistoricalQuotes(bundle, historicalQuotes, pricingRules);
   const relevantKnowledge = getRelevantKnowledgeBase(bundle, knowledgeBase);
   const knowledge = relevantKnowledge
@@ -187,7 +187,7 @@ ${pricingRuleContext || "No pricing rules configured."}
 `;
 
   const response = await client.responses.create({
-    model: "gpt-4.1",
+    model: process.env.OPENCODE_MODEL || "glm-5.3",
     input: prompt,
     text: {
       format: {
@@ -301,7 +301,7 @@ function buildFallbackQuote(bundle: JobBundle): GeneratedQuote & { model_name: s
     customer_email_subject: `Your quotation from ${bundle.business.business_name}`,
     customer_email_body: "Please find our draft quotation attached for review. If you have any questions, please let us know.",
     missing_info: bundle.photos.length === 0 ? ["No site photos uploaded yet"] : [],
-    pricing_notes: ["Fallback quote generated because OPENAI_API_KEY is not configured in this environment."],
+    pricing_notes: ["Fallback quote generated because OPENCODE_API_KEY is not configured in this environment."],
     confidence: bundle.photos.length === 0 ? "Low" : "Medium",
     materials: buildFallbackMaterials(bundle),
     model_name: "fallback-template",
@@ -325,7 +325,7 @@ function normalizeQuote(
     vat_amount: vatAmount,
     total: subtotal + vatAmount,
     materials: quote.materials.length > 0 ? quote.materials : buildFallbackMaterials(bundle),
-    model_name: "gpt-4.1",
+    model_name: process.env.OPENCODE_MODEL || "glm-5.3",
     prompt_version: PROMPT_VERSION
   };
 }

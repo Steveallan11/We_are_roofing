@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import type { MaterialRecord, SupplierRecord } from "@/lib/types";
@@ -8,7 +8,6 @@ import { currency } from "@/lib/utils";
 
 type Props = {
   jobId: string;
-  quoteId?: string | null;
   initialMaterials: MaterialRecord[];
   suppliers: SupplierRecord[];
 };
@@ -48,7 +47,7 @@ const FILTERS = [
 
 const DEFAULT_VAT_RATE = 0.2;
 
-export function MaterialsEditor({ jobId, quoteId, initialMaterials, suppliers }: Props) {
+export function MaterialsEditor({ jobId, initialMaterials, suppliers }: Props) {
   const router = useRouter();
   const [materials, setMaterials] = useState(initialMaterials);
   const [activeFilter, setActiveFilter] = useState<(typeof FILTERS)[number]["id"]>("all");
@@ -87,7 +86,7 @@ export function MaterialsEditor({ jobId, quoteId, initialMaterials, suppliers }:
     const response = await fetch(`/api/jobs/${jobId}/materials`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ quote_id: quoteId, item_name: "New material", category: "General", quantity: 1, unit: "item" })
+      body: JSON.stringify({ item_name: "New material", category: "General", quantity: 1, unit: "item" })
     });
     const result = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; material?: MaterialRecord } | null;
     if (!response.ok || !result?.ok) {
@@ -239,6 +238,9 @@ function MaterialCard({
   const actualVat = getMaterialActualVat(material);
   const actualNet = Math.max(0, actualGross - actualVat);
   const statusCopy = STATUS_COPY[material.required_status] ?? STATUS_COPY.Optional;
+  const costAtFocus = useRef<number | null | undefined>(material.unit_cost);
+  const nameAtFocus = useRef(material.item_name);
+  const unitAtFocus = useRef(material.unit);
 
   return (
     <div className="rounded-2xl border border-[var(--border)] bg-black/20 p-4">
@@ -252,7 +254,8 @@ function MaterialCard({
           </div>
           <input
             className="field mt-3 w-full text-base font-semibold"
-            onBlur={() => saveMaterial(material, { item_name: material.item_name })}
+            onFocus={() => { nameAtFocus.current = material.item_name; }}
+            onBlur={() => { if (nameAtFocus.current !== material.item_name) void saveMaterial(material, { item_name: material.item_name }); }}
             onChange={(event) => updateLocal(material.id, { item_name: event.target.value })}
             value={material.item_name}
           />
@@ -272,7 +275,7 @@ function MaterialCard({
         <FieldBlock label="Quantity">
           <input
             className="field"
-            onBlur={() => saveMaterial(material, { quantity: Number(material.quantity || 0), unit_cost: material.unit_cost ?? null })}
+            onBlur={() => saveMaterial(material, { quantity: Number(material.quantity || 0) })}
             onChange={(event) => updateLocal(material.id, { quantity: Number(event.target.value || 0) })}
             type="number"
             value={material.quantity ?? 0}
@@ -281,7 +284,8 @@ function MaterialCard({
         <FieldBlock label="Unit">
           <input
             className="field"
-            onBlur={() => saveMaterial(material, { unit: material.unit })}
+            onFocus={() => { unitAtFocus.current = material.unit; }}
+            onBlur={() => { if (unitAtFocus.current !== material.unit) void saveMaterial(material, { unit: material.unit }); }}
             onChange={(event) => updateLocal(material.id, { unit: event.target.value })}
             value={material.unit ?? ""}
           />
@@ -289,7 +293,8 @@ function MaterialCard({
         <FieldBlock label="Est. unit cost ex VAT">
           <input
             className="field"
-            onBlur={() => saveMaterial(material, { unit_cost: material.unit_cost ?? 0, quantity: Number(material.quantity || 0) })}
+            onFocus={() => { costAtFocus.current = material.unit_cost; }}
+            onBlur={() => { if (costAtFocus.current !== material.unit_cost) void saveMaterial(material, { unit_cost: material.unit_cost ?? 0, quantity: Number(material.quantity || 0) }); }}
             onChange={(event) => updateLocal(material.id, { unit_cost: Number(event.target.value || 0) })}
             step="0.01"
             type="number"
@@ -365,6 +370,8 @@ function MaterialCard({
         </FieldBlock>
       </div>
 
+      <PriceResearch material={material} saveMaterial={saveMaterial} />
+
       <div className="mt-4 grid gap-3 lg:grid-cols-[1fr_auto] lg:items-end">
         <FieldBlock label="Notes">
           <textarea
@@ -381,6 +388,45 @@ function MaterialCard({
       </div>
     </div>
   );
+}
+
+function PriceResearch({ material, saveMaterial }: { material: MaterialRecord; saveMaterial: (material: MaterialRecord, updates: Partial<MaterialRecord>) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(material.item_name);
+  const [result, setResult] = useState<{ searched_at: string; segments: Array<{ text: string; url?: string; title?: string }> } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [url, setUrl] = useState("");
+  const [supplier, setSupplier] = useState("");
+  const [basis, setBasis] = useState("");
+  const [price, setPrice] = useState("");
+
+  async function search() {
+    setBusy(true); setError(""); setResult(null);
+    try {
+      const response = await fetch("/api/materials/price-search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query }) });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || "Search failed.");
+      setResult(data.result);
+    } catch (e) { setError(e instanceof Error ? e.message : "Search failed."); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="mt-4 rounded-xl border border-[var(--border)] p-4">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div><p className="text-sm font-semibold text-white">Supplier price evidence</p>
+        {material.price_source_url ? <p className="mt-1 text-xs text-[var(--muted)]"><a className="text-[var(--gold)] underline" href={material.price_source_url} target="_blank" rel="noreferrer">{material.price_source_name || "Supplier source"}</a>{material.price_checked_at ? ` · checked ${new Date(material.price_checked_at).toLocaleDateString("en-GB")}` : ""}{material.price_basis ? ` · ${material.price_basis}` : ""}</p> : <p className="mt-1 text-xs text-[var(--muted)]">No checked supplier source saved.</p>}</div>
+      <button className="button-ghost" type="button" onClick={() => setOpen(!open)}>{open ? "Close price research" : "Research prices"}</button>
+    </div>
+    {open ? <div className="mt-4 space-y-3">
+      <p className="text-sm text-[var(--muted)]">Search results are leads. Open the supplier page and check the product, pack size, VAT and delivery before applying a price. Search using product details rather than private customer information.</p>
+      <div className="flex flex-wrap gap-2"><input aria-label="Material price search" className="field min-w-0 flex-1" value={query} onChange={(e) => setQuery(e.target.value)} /><button className="button-secondary" disabled={busy || !query.trim()} onClick={() => void search()} type="button">{busy ? "Searching…" : "Search online"}</button></div>
+      {error ? <p role="alert" className="text-sm text-[#ff9a91]">{error}</p> : null}
+      {result ? <div className="whitespace-pre-wrap rounded-xl bg-black/20 p-3 text-sm leading-6 text-[var(--text)]">{result.segments.map((segment, index) => segment.url ? <a key={index} className="text-[var(--gold)] underline" href={segment.url} target="_blank" rel="noreferrer" title={segment.title}>{segment.text}</a> : <span key={index}>{segment.text}</span>)}</div> : null}
+      <div className="grid gap-3 md:grid-cols-2"><FieldBlock label="Checked supplier page URL"><input className="field" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" /></FieldBlock><FieldBlock label="Supplier name"><input className="field" value={supplier} onChange={(e) => setSupplier(e.target.value)} /></FieldBlock><FieldBlock label="Checked unit price, excluding VAT (£)"><input className="field" type="number" min="0" step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} /></FieldBlock><FieldBlock label="Product, pack size, VAT and delivery basis"><input className="field" value={basis} onChange={(e) => setBasis(e.target.value)} placeholder="e.g. 10 tiles per pack; delivery extra" /></FieldBlock></div>
+      <button className="button-secondary" type="button" disabled={!url.trim() || !price.trim() || !basis.trim()} onClick={() => void saveMaterial(material, { unit_cost: Number(price), price_source_url: url.trim(), price_source_name: supplier.trim(), price_basis: basis.trim(), price_checked_at: new Date().toISOString() })}>Apply checked price</button>
+    </div> : null}
+  </div>;
 }
 
 function FieldBlock({ label, children }: { label: string; children: ReactNode }) {

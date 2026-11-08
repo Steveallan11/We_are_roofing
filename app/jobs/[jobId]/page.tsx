@@ -56,6 +56,8 @@ export default async function JobDetailPage({ params }: Props) {
         emailLogs={bundle.email_logs}
         activity={bundle.activity ?? []}
         paymentSchedule={paymentSchedule}
+        workflowChoicesEnabled={process.env.JOB_WORKFLOW_CHOICES_ENABLED === "true"}
+        quickQuoteEnabled={process.env.QUICK_QUOTE_ENABLED === "true"}
       />
     </AppShell>
   );

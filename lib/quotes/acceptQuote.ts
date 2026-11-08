@@ -3,6 +3,7 @@ import { learnPricingFromQuote } from "@/lib/pricing/learning";
 import { resolveQuotePricingMode, validateQuoteAcceptanceChoice } from "@/lib/quotes/pricingMode";
 import type { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { CostLineItem, QuoteOption, QuoteRecord } from "@/lib/types";
+import { QUICK_QUOTE_MODEL, quickQuoteIssue } from "@/lib/quotes/quickQuote";
 
 type SupabaseAdmin = ReturnType<typeof createSupabaseAdminClient>;
 
@@ -31,6 +32,11 @@ export async function acceptQuote(supabase: SupabaseAdmin, params: AcceptQuotePa
   }
 
   const quoteRecord = quote as QuoteRecord;
+  if (quoteRecord.model_name === QUICK_QUOTE_MODEL) {
+    const issue = quickQuoteIssue(quoteRecord);
+    if (issue) return { ok: false, status: 400, error: issue };
+    if (quoteRecord.status !== "Approved" && quoteRecord.status !== "Sent") return { ok: false, status: 400, error: "Approve this Quick Quote before recording acceptance." };
+  }
   if (quoteRecord.status === "Accepted") {
     return { ok: false, status: 400, error: "This quote has already been accepted." };
   }

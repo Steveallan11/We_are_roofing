@@ -12,12 +12,7 @@ export async function POST(request: Request, { params }: Props) {
   const contentType = request.headers.get("content-type") ?? "";
 
   if (!canPersistToSupabase()) {
-    return NextResponse.json({
-      ok: true,
-      jobId,
-      message: "Photo upload preview completed.",
-      next_status: "Ready For AI Quote"
-    });
+    return NextResponse.json({ ok: false, error: "Photo storage is not configured. The photo was not saved." }, { status: 503 });
   }
 
   const auth = await requireAdminApi();
@@ -103,19 +98,16 @@ export async function POST(request: Request, { params }: Props) {
     return NextResponse.json({ ok: false, error: error?.message ?? "Unable to save photo metadata." }, { status: 500 });
   }
 
-  await supabase
-    .from("jobs")
-    .update({
-      status: "Ready For AI Quote",
-      updated_at: new Date().toISOString()
-    })
-    .eq("id", jobId);
+  if (survey) {
+    await supabase.from("jobs").update({ status: "Ready For AI Quote", updated_at: new Date().toISOString() }).eq("id", jobId).eq("status", "Survey Complete");
+  }
+  const { data: job } = await supabase.from("jobs").select("status").eq("id", jobId).maybeSingle();
 
   return NextResponse.json({
     ok: true,
     jobId,
     message: "Photo saved to Supabase.",
-    next_status: "Ready For AI Quote",
+    next_status: job?.status ?? null,
     storage_path: storagePath,
     photo
   });

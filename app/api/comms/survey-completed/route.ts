@@ -40,10 +40,10 @@ export async function POST(request: Request) {
 }
 
 async function generateSurveyReport(bundle: Awaited<ReturnType<typeof getJobBundle>>) {
-  if (!bundle || !process.env.OPENAI_API_KEY) throw new Error("Missing OpenAI context.");
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  if (!bundle || !process.env.OPENCODE_API_KEY) throw new Error("Missing OpenCode context.");
+  const client = new OpenAI({ apiKey: process.env.OPENCODE_API_KEY, baseURL: "https://opencode.ai/inference/openai/v1" });
   const response = await client.chat.completions.create({
-    model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+    model: process.env.OPENCODE_MODEL || "glm-5.3",
     response_format: { type: "json_object" },
     messages: [
       {

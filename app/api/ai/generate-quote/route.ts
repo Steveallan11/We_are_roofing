@@ -45,8 +45,6 @@ export async function POST(request: Request) {
   const supabase = createSupabaseAdminClient();
   const { versionNumber, quoteRef } = await getNextQuoteVersionAndRef(body.job_id);
 
-  await supabase.from("materials").delete().eq("job_id", body.job_id).is("quote_id", null);
-
   const { data: quoteRecord, error: quoteError } = await supabase
     .from("quotes")
     .insert({
@@ -83,6 +81,7 @@ export async function POST(request: Request) {
       quote.materials.map((material) => ({
         job_id: body.job_id,
         quote_id: quoteRecord.id,
+        origin: "quote_generated",
         ...material
       }))
     );

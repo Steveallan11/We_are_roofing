@@ -45,18 +45,18 @@ function parseToolInput(toolCall: OpenAIToolCall) {
 
 async function callOpenAI(messages: OpenAIMessageParam[], system: string) {
   const env = requireServerEnv();
-  if (!env.OPENAI_API_KEY) {
-    throw new Error("OPENAI_API_KEY is not configured.");
+  if (!env.OPENCODE_API_KEY) {
+    throw new Error("OPENCODE_API_KEY is not configured.");
   }
 
-  const response = await fetch("https://api.openai.com/v1/chat/completions", {
+  const response = await fetch("https://opencode.ai/inference/openai/v1/chat/completions", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      Authorization: `Bearer ${env.OPENAI_API_KEY}`
+      Authorization: `Bearer ${env.OPENCODE_API_KEY}`
     },
     body: JSON.stringify({
-      model: "gpt-4.1",
+      model: env.OPENCODE_MODEL || "glm-5.3",
       temperature: 0.2,
       max_tokens: 1024,
       tool_choice: "auto",
@@ -66,8 +66,7 @@ async function callOpenAI(messages: OpenAIMessageParam[], system: string) {
   });
 
   if (!response.ok) {
-    const failure = await response.text();
-    throw new Error(`OpenAI request failed: ${failure}`);
+    throw new Error(`OpenCode request failed: ${response.status}`);
   }
 
   return (await response.json()) as OpenAIChatResponse;
@@ -143,8 +142,8 @@ export async function POST(request: Request) {
 
   const body = (await request.json()) as AssistantChatRequest;
   const uiMessages = body.messages ?? [];
-  const routeContext = body.context;
-  const promptContext = await getAssistantPromptContext(routeContext);
+  const promptContext = await getAssistantPromptContext(body.context);
+  const routeContext = { ...body.context, pathname: body.context?.pathname ?? "/assistant", businessId: promptContext.businessId, actorId: auth.session.user.id };
 
   const stream = new ReadableStream({
     async start(controller) {

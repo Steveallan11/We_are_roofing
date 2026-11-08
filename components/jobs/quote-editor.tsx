@@ -18,6 +18,7 @@ import {
 } from "@/lib/quotes/value";
 import { cleanCustomerEmailBody } from "@/lib/quotes/email";
 import { isPriceToBeConfirmed, setPriceToBeConfirmed } from "@/lib/quotes/provisional";
+import { QUICK_QUOTE_MODEL } from "@/lib/quotes/quickQuote";
 import type { RoofSurveyRecord } from "@/lib/survey/types";
 import { buildTakeoffDrawingSvg, printDrawing, type DrawingQuoteSection } from "@/lib/survey/cadDrawing";
 import { currency } from "@/lib/utils";
@@ -53,7 +54,7 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
     const initial = quote?.cost_breakdown?.length
       ? quote.cost_breakdown
       : [{ item: "Main works", cost: 0, vat_applicable: false, notes: "Draft pricing line item" }];
-    return rateCard.length ? applyRateCardToCostBreakdown(initial, rateCard).updated : initial;
+    return rateCard.length && quote?.model_name !== QUICK_QUOTE_MODEL ? applyRateCardToCostBreakdown(initial, rateCard).updated : initial;
   });
   const [options, setOptions] = useState<QuoteOption[]>(() => quote?.options ?? []);
   const [pricingMode, setPricingMode] = useState<QuotePricingMode>(() =>
@@ -108,6 +109,7 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
   }
 
   const currentQuote = quote;
+  const isQuickQuote = quote.model_name === QUICK_QUOTE_MODEL;
   const quoteId = quote.id;
 
   function updateLine(index: number, updates: Partial<CostLineItem>) {
@@ -824,9 +826,9 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
             <p className="mt-2 text-sm text-[var(--muted)]">Adjust wording, totals, and customer email content before approval.</p>
           </div>
           <div className="flex flex-wrap gap-3">
-            <button className="button-secondary" disabled={polishing || saving || isPending} onClick={polishQuoteWording} type="button">
+            {!isQuickQuote ? <button className="button-secondary" disabled={polishing || saving || isPending} onClick={polishQuoteWording} type="button">
               {polishing ? "Polishing..." : "Polish Customer Quote"}
-            </button>
+            </button> : null}
             {rateCard.length ? (
               <button className="button-ghost" disabled={saving || isPending} onClick={applyRates} type="button">
                 Apply Rate Card
@@ -849,7 +851,7 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
 
       <PricingValidation costBreakdown={costBreakdown} jobId={jobId} />
 
-      <div className="card border-[var(--gold)]/30 bg-[rgba(212,175,55,0.05)] p-5">
+      {!isQuickQuote ? <div className="card border-[var(--gold)]/30 bg-[rgba(212,175,55,0.05)] p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="section-kicker text-[0.65rem] uppercase text-[var(--gold)]">ChatGPT Quote Assistant</p>
@@ -889,7 +891,7 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
             </div>
           </div>
         </div>
-      </div>
+      </div> : null}
 
       <div className="card p-5">
         <p className="section-kicker text-[0.65rem] uppercase">Customer Pricing Layout</p>

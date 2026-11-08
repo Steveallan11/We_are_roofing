@@ -5,6 +5,7 @@ import { calculateOptionNet, calculateOptionVat, getQuotePipelineValue, normalis
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { canPersistToSupabase } from "@/lib/workflows";
 import type { CostLineItem, QuoteOption, QuotePricingMode, QuoteRecord } from "@/lib/types";
+import { QUICK_QUOTE_MODEL } from "@/lib/quotes/quickQuote";
 
 type Props = {
   params: Promise<{ quoteId: string }>;
@@ -58,9 +59,14 @@ export async function PATCH(request: Request, { params }: Props) {
   if (!auth.ok) return auth.response;
 
   const supabase = createSupabaseAdminClient();
-  const { data: existingQuote, error: existingError } = await supabase.from("quotes").select("job_id").eq("id", quoteId).single();
+  const { data: existingQuote, error: existingError } = await supabase.from("quotes").select("job_id, model_name, status, updated_at").eq("id", quoteId).single();
   if (existingError || !existingQuote) {
     return NextResponse.json({ ok: false, error: existingError?.message ?? "Quote not found." }, { status: 404 });
+  }
+  if (existingQuote.model_name === QUICK_QUOTE_MODEL) {
+    const allowed = new Set(["customer_pricing_mode", "roof_report", "scope_of_works", "cost_breakdown", "guarantee_text", "exclusions", "terms", "customer_email_subject", "customer_email_body", "missing_info", "pricing_notes", "confidence", "options", "accepted_option_id"]);
+    if (Object.keys(body).some((key) => !allowed.has(key))) return NextResponse.json({ ok: false, error: "This Quick Quote field cannot be changed." }, { status: 400 });
+    if (existingQuote.status !== "Draft" && existingQuote.status !== "Needs Review") return NextResponse.json({ ok: false, error: "This Quick Quote has been approved. Create a revision to make changes." }, { status: 409 });
   }
 
   const { data: job } = await supabase.from("jobs").select("business_id").eq("id", existingQuote.job_id).single();
@@ -69,7 +75,7 @@ export async function PATCH(request: Request, { params }: Props) {
   const subtotal = calculateOptionNet({ cost_breakdown: lineItems });
   const recomputedVat = calculateOptionVat({ cost_breakdown: lineItems }, vatRate);
 
-  const { data: updatedQuote, error } = await supabase
+  let update = supabase
     .from("quotes")
     .update({
       ...body,
@@ -80,9 +86,9 @@ export async function PATCH(request: Request, { params }: Props) {
       total: subtotal + recomputedVat,
       updated_at: new Date().toISOString()
     })
-    .eq("id", quoteId)
-    .select("*")
-    .single();
+    .eq("id", quoteId);
+  if (existingQuote.model_name === QUICK_QUOTE_MODEL) update = update.eq("updated_at", existingQuote.updated_at).eq("status", existingQuote.status);
+  const { data: updatedQuote, error } = await update.select("*").single();
 
   if (error || !updatedQuote) {
     return NextResponse.json({ ok: false, error: error?.message ?? "Unable to update quote." }, { status: 500 });

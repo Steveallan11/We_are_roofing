@@ -3,6 +3,8 @@ import type { Route } from "next";
 import { notFound } from "next/navigation";
 import { Button } from "@/components/ui/primitives";
 import { QuoteEditor } from "@/components/jobs/quote-editor";
+import { QuickQuoteButton } from "@/components/jobs/QuickQuoteButton";
+import { QUICK_QUOTE_MODEL, quickQuoteIssue } from "@/lib/quotes/quickQuote";
 import { AppShell } from "@/components/layout/app-shell";
 import { QuoteActions } from "@/components/jobs/quote-actions";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -25,6 +27,7 @@ export default async function QuotePage({ params, searchParams }: Props) {
   if (!bundle) notFound();
 
   const quote = bundle.quote ?? null;
+  const quickIssue = quote ? quickQuoteIssue(quote) : null;
   const savedRateRules = pricingRules.filter((rule) => rule.rule_name && rule.flat_adjustment != null && rule.active !== false);
   const rateCard = savedRateRules.length ? pricingRulesToRateCard(savedRateRules) : [];
   const displayQuoteRef = quote?.quote_ref ?? "No Draft Yet";
@@ -46,6 +49,7 @@ export default async function QuotePage({ params, searchParams }: Props) {
       </div>
       <section className="page-grid">
         <div className="stack">
+          {!quote && process.env.QUICK_QUOTE_ENABLED === "true" ? <QuickQuoteButton jobId={bundle.job.id} /> : null}
           {query?.prefill === "roof-survey" ? (
             <div className="card border-[var(--gold)]/40 bg-[var(--gold)]/5 p-4">
               <p className="text-sm text-[var(--gold-l)]">Pre-populated from roof survey takeoff. Add rates, waste factors, and final wording to complete the quote.</p>
@@ -84,7 +88,7 @@ export default async function QuotePage({ params, searchParams }: Props) {
               </div>
             ) : (
               <div className="rounded-2xl border border-[var(--border)] p-4 text-sm text-[var(--muted)]">
-                No saved quote draft yet. Use <span className="text-[var(--text)]">Create Quote</span> to generate and store the first draft from this job record.
+                No saved quote draft yet. {process.env.QUICK_QUOTE_ENABLED === "true" ? "Start a Quick Quote above, or use Create Quote if a survey has been saved." : "Use Create Quote to generate a draft from the saved survey."}
               </div>
             )}
           </div>
@@ -174,15 +178,16 @@ export default async function QuotePage({ params, searchParams }: Props) {
 
           {quote ? (
             <div className="card p-5">
-              <p className="section-kicker text-[0.65rem] uppercase">AI Review</p>
+              <p className="section-kicker text-[0.65rem] uppercase">{quote.model_name === QUICK_QUOTE_MODEL ? "Draft Review" : "AI Review"}</p>
               <div className="mt-4 space-y-3 text-sm">
-                <p>
+                {quote.model_name !== QUICK_QUOTE_MODEL ? <p>
                   <span className="text-[var(--muted)]">Confidence:</span> {quote.confidence}
-                </p>
+                </p> : <p>Manual draft. Check all wording and prices before approval.</p>}
+                {quickIssue ? <p className="text-[var(--gold-l)]">{quickIssue}</p> : null}
                 <div>
                   <p className="text-[var(--muted)]">Missing Info</p>
                   <ul className="mt-2 space-y-1 text-[var(--text)]">
-                    {quote.missing_info.length > 0 ? quote.missing_info.map((item) => <li key={item}>- {item}</li>) : <li>- No blocking gaps found</li>}
+                    {quote.missing_info.length > 0 ? quote.missing_info.map((item) => <li key={item}>- {item}</li>) : <li>- {quote.model_name === QUICK_QUOTE_MODEL ? "No missing information listed" : "No blocking gaps found"}</li>}
                   </ul>
                 </div>
                 <div>

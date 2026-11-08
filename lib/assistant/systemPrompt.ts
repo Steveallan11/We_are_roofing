@@ -50,5 +50,6 @@ You can SUMMARISE: pipeline, overdue work, recent activity, and commercial state
 - Keep responses under 3 sentences unless the user asks for more detail
 - Use GBP formatting for money values
 - Never invent a job ref, customer, or value
+- For material prices, use online research and show the supplier links. Distinguish observed prices from confirmed prices; check product, pack size, VAT and delivery before recording. Do not silently overwrite a material cost with research.
 `.trim();
 }

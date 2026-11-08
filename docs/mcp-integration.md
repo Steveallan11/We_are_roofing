@@ -1,10 +1,46 @@
 # ChatGPT MCP integration
 
+## Job materials and supplier prices
+
+`get_job_materials` lists the materials for a job, including IDs, update
+timestamps and any saved supplier evidence. `add_job_material` adds a line;
+`update_job_material` edits selected fields; and `remove_job_material` removes
+one line. Updates and removals require the timestamp from the latest list and
+are rejected if another edit has already changed the line. Each job is resolved
+inside the authenticated MCP workspace. These tools also power the OS assistant.
+
+`search_material_prices` uses Exa to find web pages and OpenCode to compare the results.
+Exa is asked to live-crawl page highlights because prices can change; pages
+without readable content are omitted. A live crawl does not itself confirm a
+price, stock, pack size, VAT or delivery terms.
+It returns research and clickable citations, not an automatically confirmed
+price. Check the supplier page, exact specification, pack size, VAT, delivery
+and availability before updating a line. Unit cost is GBP per material-list unit
+excluding VAT. Store the source URL, supplier name, checked timestamp and the
+price basis when applying a checked price. Changing the product, unit or price
+without new evidence clears the old source. The job materials page offers the
+same search and an explicit apply step. Search queries are sent to Exa, so use
+product details rather than private customer information.
+
+Apply migration `0063_material_price_evidence.sql` before using these features.
+`OPENCODE_API_KEY` and `EXA_API_KEY` must be configured for online search;
+optionally set `OPENCODE_PRICE_MODEL` for material research. The OS assistant
+uses `OPENCODE_MODEL` and the same OpenCode key; choose a paid Chat Completions
+model with tool-calling support.
+Quote generation, quote wording and survey-report email drafting also use this
+OpenCode model. Receipt and document analysis, survey vision and audio
+transcription still have separate OpenAI integrations; setting an OpenCode key
+does not switch those features.
+Once the updated application is deployed, refresh the ChatGPT app's tool list.
+Existing materials are kept when regenerating quotes or applying a survey;
+survey-generated rows that have not been edited are replaced on re-import.
+
 The application exposes a stateless Streamable HTTP MCP endpoint at `POST /mcp`.
 
 ## Current scope
 
-The integration exposes these read tools:
+The integration includes these core read tools (alongside the materials,
+finance, survey, task and quote tools registered by the server):
 
 - `get_jobs`
 - `get_job_detail`
@@ -69,7 +105,7 @@ remain server-only.
    `https://we-are-roofing-roofiq.vercel.app/mcp` as a custom app.
 2. Complete the Supabase login and approve the access request with the configured
    administrator account.
-3. Refresh the app so ChatGPT scans all fifteen tool descriptors.
+3. Refresh the app so ChatGPT scans the current tool descriptors.
 4. Test read tools first, then test each write tool against a non-critical job.
 
 Supabase OAuth Server and dynamic client registration must remain enabled. Its

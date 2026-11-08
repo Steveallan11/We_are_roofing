@@ -115,29 +115,35 @@ async function saveSurvey(request: Request, { params }: Props) {
   };
 
   if (!canPersistToSupabase()) {
-    return NextResponse.json({
-      ok: true,
-      jobId,
-      message: "Survey payload accepted.",
-      next_status: payload.no_photo_confirmation === true ? "Ready For AI Quote" : "Survey Complete",
-      received: payload
-    });
+    return NextResponse.json({ ok: false, error: "Survey storage is not configured. Your survey has not been saved to the job." }, { status: 503 });
   }
 
   const auth = await requireAdminApi();
   if (!auth.ok) return auth.response;
 
   const supabase = createSupabaseAdminClient();
-  const [{ data: existingSurvey }, { count: photoCount }] = await Promise.all([
-    supabase.from("surveys").select("id").eq("job_id", jobId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+  const [existingResult, photoResult] = await Promise.all([
+    supabase.from("surveys").select("id, updated_at").eq("job_id", jobId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
     supabase.from("job_photos").select("*", { count: "exact", head: true }).eq("job_id", jobId)
   ]);
+  if (existingResult.error || photoResult.error) return NextResponse.json({ ok: false, error: "Could not check the current survey. Please try again." }, { status: 500 });
+  const existingSurvey = existingResult.data;
+  const photoCount = photoResult.count;
 
-  const surveyResult = existingSurvey
-    ? await supabase.from("surveys").update(payload).eq("id", existingSurvey.id).select("*").single()
+  const hasExpectedVersion = Object.prototype.hasOwnProperty.call(body, "expected_updated_at");
+  const expectedVersion = body.expected_updated_at ?? null;
+  if (hasExpectedVersion && (existingSurvey?.updated_at ?? null) !== expectedVersion) {
+    return NextResponse.json({ ok: false, error: "This survey changed since you opened it. Your device draft is preserved. Reload and compare before saving." }, { status: 409 });
+  }
+
+  let updateQuery = existingSurvey ? supabase.from("surveys").update(payload).eq("id", existingSurvey.id) : null;
+  if (updateQuery && hasExpectedVersion) updateQuery = expectedVersion === null ? updateQuery.is("updated_at", null) : updateQuery.eq("updated_at", String(expectedVersion));
+  const surveyResult = updateQuery
+    ? await updateQuery.select("*").maybeSingle()
     : await supabase.from("surveys").insert(payload).select("*").single();
 
   if (surveyResult.error || !surveyResult.data) {
+    if (updateQuery && hasExpectedVersion && !surveyResult.error) return NextResponse.json({ ok: false, error: "This survey changed while you were saving. Your device draft is preserved." }, { status: 409 });
     return NextResponse.json(
       { ok: false, error: surveyResult.error?.message ?? "Unable to save survey." },
       { status: 500 }
@@ -154,16 +160,20 @@ async function saveSurvey(request: Request, { params }: Props) {
 
   const nextStatus = payload.no_photo_confirmation === true || (photoCount ?? 0) > 0 ? "Ready For AI Quote" : "Survey Complete";
 
-  await supabase
+  const { data: advancedJobs } = await supabase
     .from("jobs")
     .update({
       status: nextStatus,
       survey_date: new Date().toISOString(),
       updated_at: new Date().toISOString()
     })
-    .eq("id", jobId);
+    .eq("id", jobId)
+    .in("status", ["New Lead", "Survey Needed", "Survey Complete", "Ready For AI Quote"])
+    .select("status");
 
-  const { data: jobMeta } = await supabase.from("jobs").select("business_id, customer_id").eq("id", jobId).maybeSingle();
+  const { data: jobMeta } = await supabase.from("jobs").select("business_id, customer_id, status").eq("id", jobId).maybeSingle();
+  const actualStatus = advancedJobs?.[0]?.status ?? jobMeta?.status ?? null;
+
 
   await createActivity(supabase, {
     business_id: jobMeta?.business_id ? String(jobMeta.business_id) : null,
@@ -178,14 +188,14 @@ async function saveSurvey(request: Request, { params }: Props) {
     actor_name: auth.session.user?.email ?? null,
     linked_entity_type: "survey",
     linked_entity_id: surveyResult.data.id,
-    details: { survey_type: surveyType, roof_type: roofType, next_status: nextStatus }
+    details: { survey_type: surveyType, roof_type: roofType, next_status: actualStatus }
   });
 
   return NextResponse.json({
     ok: true,
     jobId,
     message: "Survey saved to Supabase.",
-    next_status: nextStatus,
+    next_status: actualStatus,
     survey: surveyResult.data
   });
 }

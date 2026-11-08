@@ -9,6 +9,9 @@ export const SURVEY_FRAMES_BUCKET = "survey-frames";
 type AdminSupabaseClient = ReturnType<typeof createSupabaseAdminClient>;
 
 export async function ensurePublicStorageBucket(supabase: AdminSupabaseClient, bucketName: string) {
+  if (bucketName === JOB_DOCUMENTS_BUCKET) {
+    return { ok: false as const, error: "The job documents bucket must never be made public by an upload." };
+  }
   return ensureStorageBucket(supabase, bucketName, true);
 }
 
@@ -38,6 +41,9 @@ async function ensureStorageBucket(supabase: AdminSupabaseClient, bucketName: st
   }
 
   if (bucketLookup.data.public !== isPublic) {
+    if (bucketName === JOB_DOCUMENTS_BUCKET) {
+      return { ok: false as const, error: "The job documents bucket must be private. Check its configuration before continuing." };
+    }
     const updateResult = await supabase.storage.updateBucket(bucketName, {
       public: isPublic
     });

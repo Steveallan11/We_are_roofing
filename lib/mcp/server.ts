@@ -87,7 +87,7 @@ function toolError(error: unknown) {
         type: "text" as const,
         text: JSON.stringify({
           ok: false,
-          summary: "The finance request could not be completed safely.",
+          summary: "The request could not be completed.",
           error: error instanceof Error ? error.message : "The tool could not be completed."
         })
       }
@@ -160,6 +160,24 @@ export function createRoofingMcpServer(context: McpServerContext) {
     },
     async (input) => runTool("get_job_detail", input, context)
   );
+
+  const materialFields = z.object({
+    item_name: z.string().trim().min(1).max(250).optional(), category: z.string().trim().min(1).max(100).optional(),
+    quantity: z.number().min(0).max(1000000).optional(), unit: z.string().trim().min(1).max(100).optional(),
+    required_status: z.enum(["Definitely Needed", "May Be Needed", "Check On Site", "Optional"]).optional(),
+    notes: z.string().max(5000).optional(), supplier: z.string().max(250).nullable().optional(),
+    unit_cost: z.number().min(0).max(1000000).nullable().optional().describe("GBP per list unit, excluding VAT."),
+    vat_applicable: z.boolean().optional(), price_source_url: z.string().url().nullable().optional(),
+    price_source_name: z.string().max(250).nullable().optional(), price_basis: z.string().max(500).nullable().optional().describe("Product, pack size, VAT and delivery basis."),
+    price_checked_at: z.string().datetime({ offset: true }).nullable().optional().describe("When the supplier price was checked.")
+  }).strict();
+  const materialJob = { job_ref: z.string().trim().min(1).max(50) };
+  const materialIdentity = { ...materialJob, material_id: z.string().uuid(), expected_updated_at: z.string().datetime({ offset: true }).describe("Exact timestamp from get_job_materials.") };
+  server.registerTool("get_job_materials", { title: "Get job materials", description: "List all materials and price evidence for a workspace job. Use the returned IDs and timestamps for edits.", inputSchema: materialJob, annotations: READ_ONLY_ANNOTATIONS, _meta: OAUTH_TOOL_META }, async (input) => runTool("get_job_materials", input, context));
+  server.registerTool("add_job_material", { title: "Add job material", description: "Add a material to a job without replacing its existing list. Prices are GBP per list unit excluding VAT.", inputSchema: { ...materialJob, material: materialFields }, annotations: WRITE_ANNOTATIONS, _meta: OAUTH_TOOL_META }, async (input) => runTool("add_job_material", input, context));
+  server.registerTool("update_job_material", { title: "Edit job material", description: "Update selected fields without replacing other materials. For a checked supplier price provide the cost, source URL, checked date and pack/VAT basis; never present unverified search results as confirmed.", inputSchema: { ...materialIdentity, changes: materialFields }, annotations: WRITE_ANNOTATIONS, _meta: OAUTH_TOOL_META }, async (input) => runTool("update_job_material", input, context));
+  server.registerTool("remove_job_material", { title: "Remove job material", description: "Remove one identified material from a job. Retrieve its current timestamp first.", inputSchema: materialIdentity, annotations: DESTRUCTIVE_WRITE_ANNOTATIONS, _meta: OAUTH_TOOL_META }, async (input) => runTool("remove_job_material", input, context));
+  server.registerTool("search_material_prices", { title: "Research material prices online", description: "Search UK suppliers for current prices and linked sources. Results are research, not confirmed prices: check product, pack size, VAT and delivery before applying to a material.", inputSchema: { query: z.string().trim().min(1).max(300) }, annotations: { ...READ_ONLY_ANNOTATIONS, openWorldHint: true }, _meta: OAUTH_TOOL_META }, async (input) => runTool("search_material_prices", input, context));
 
   server.registerTool(
     "get_tasks",

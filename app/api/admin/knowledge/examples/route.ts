@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { requireAdminApi } from "@/lib/auth";
 import { getBusiness } from "@/lib/data";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { getStoragePublicUrl, JOB_DOCUMENTS_BUCKET, ensurePublicStorageBucket } from "@/lib/storage";
+import { JOB_DOCUMENTS_BUCKET, ensurePrivateStorageBucket } from "@/lib/storage";
+import { knowledgeFileUrl, knowledgePrivateUploadsEnabled } from "@/lib/knowledge-files";
 import { canPersistToSupabase } from "@/lib/workflows";
 
 export async function POST(request: Request) {
@@ -56,15 +57,19 @@ export async function POST(request: Request) {
   const auth = await requireAdminApi();
   if (!auth.ok) return auth.response;
 
+  if (file && !knowledgePrivateUploadsEnabled()) {
+    return NextResponse.json({ ok: false, error: "Knowledge file uploads are disabled until private storage is enabled." }, { status: 503 });
+  }
+
   const business = await getBusiness();
   const supabase = createSupabaseAdminClient();
-  let filePublicUrl: string | null = null;
+  let fileUrl: string | null = null;
   let filePath: string | null = null;
 
   if (file) {
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "-");
-    filePath = `knowledge/${Date.now()}-${safeName}`;
-    const bucketResult = await ensurePublicStorageBucket(supabase, JOB_DOCUMENTS_BUCKET);
+    filePath = `knowledge/${Date.now()}-${crypto.randomUUID()}-${safeName}`;
+    const bucketResult = await ensurePrivateStorageBucket(supabase, JOB_DOCUMENTS_BUCKET);
     if (!bucketResult.ok) {
       return NextResponse.json({ ok: false, error: bucketResult.error }, { status: 500 });
     }
@@ -73,14 +78,14 @@ export async function POST(request: Request) {
       .from(JOB_DOCUMENTS_BUCKET)
       .upload(filePath, Buffer.from(await file.arrayBuffer()), {
         contentType: file.type || "application/octet-stream",
-        upsert: true
+        upsert: false
       });
 
     if (upload.error) {
       return NextResponse.json({ ok: false, error: upload.error.message }, { status: 500 });
     }
 
-    filePublicUrl = getStoragePublicUrl(supabase, JOB_DOCUMENTS_BUCKET, filePath);
+    fileUrl = knowledgeFileUrl(request.url, filePath);
   }
 
   if (recordType === "knowledge_base") {
@@ -105,7 +110,7 @@ export async function POST(request: Request) {
       ok: true,
       message: "Knowledge base entry saved.",
       record: data,
-      file_url: filePublicUrl
+      file_url: fileUrl
     });
   }
 
@@ -116,7 +121,7 @@ export async function POST(request: Request) {
       title,
       source_reference: title,
       source_record_id: crypto.randomUUID(),
-      source_url: filePublicUrl,
+      source_url: fileUrl,
       source_type: file ? "upload" : "manual_entry",
       source_date: new Date().toISOString().slice(0, 10),
       source_year: new Date().getUTCFullYear(),
@@ -140,6 +145,6 @@ export async function POST(request: Request) {
     ok: true,
     message: "Historical quote example saved.",
     record: data,
-    file_url: filePublicUrl
+    file_url: fileUrl
   });
 }

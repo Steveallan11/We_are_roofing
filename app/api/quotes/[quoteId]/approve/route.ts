@@ -4,6 +4,8 @@ import { getJobBundle } from "@/lib/data";
 import { persistQuoteArtifacts } from "@/lib/quote-engine";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { canPersistToSupabase } from "@/lib/workflows";
+import { QUICK_QUOTE_MODEL, quickQuoteIssue } from "@/lib/quotes/quickQuote";
+import type { QuoteRecord } from "@/lib/types";
 
 type Props = {
   params: Promise<{ quoteId: string }>;
@@ -26,15 +28,16 @@ export async function POST(_request: Request, { params }: Props) {
   if (!auth.ok) return auth.response;
 
   const supabase = createSupabaseAdminClient();
-  const { data: quote, error } = await supabase
-    .from("quotes")
-    .update({
-      status: "Approved",
-      updated_at: new Date().toISOString()
-    })
-    .eq("id", quoteId)
-    .select("*")
-    .single();
+  const { data: current, error: loadError } = await supabase.from("quotes").select("*").eq("id", quoteId).single();
+  if (loadError || !current) return NextResponse.json({ ok: false, error: "Quote not found." }, { status: 404 });
+  const issue = quickQuoteIssue(current as QuoteRecord);
+  if (issue) return NextResponse.json({ ok: false, error: issue }, { status: 400 });
+  if (current.model_name === QUICK_QUOTE_MODEL && current.status !== "Draft" && current.status !== "Needs Review") {
+    return NextResponse.json({ ok: false, error: "This Quick Quote is no longer a draft." }, { status: 409 });
+  }
+  let update = supabase.from("quotes").update({ status: "Approved", updated_at: new Date().toISOString() }).eq("id", quoteId);
+  if (current.model_name === QUICK_QUOTE_MODEL) update = update.eq("updated_at", current.updated_at);
+  const { data: quote, error } = await update.select("*").single();
 
   if (error || !quote) {
     return NextResponse.json({ ok: false, error: error?.message ?? "Unable to approve quote." }, { status: 500 });
