@@ -2,6 +2,8 @@
 
 **Status:** Milestone A code is prepared on a review branch, but its acceptance condition is not yet met. Staging database setup, a configured worker deployment, and physical-device/network testing remain required before calling it complete or enabling any Milestone B provider.
 
+The durable workflow is guarded by `DURABLE_VIDEO_SURVEYS_ENABLED=true` and defaults to off. With the flag off, the existing video screen and processing handler remain in use, and the new worker and upload endpoints return 404. No worker schedule is configured in this release: the previous five-minute schedule is not supported by the current Vercel Hobby plan. Do not enable the flag until the database, private media access and a suitable worker have been verified in isolated staging.
+
 ## Milestone A changes
 
 - `components/survey/VideoSurveyWorkspace.tsx`: camera capture and video import now save recoverable media to IndexedDB, upload directly to private Supabase Storage through TUS in 6 MiB chunks, show byte progress, and offer a retry action. Browser upload URLs are fingerprinted so selecting the saved file again can resume an incomplete transfer. The configured client-side size cap defaults to 2048 MiB.

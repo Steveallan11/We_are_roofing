@@ -8,6 +8,7 @@ import { transcribeAudio } from "@/lib/survey/audioExtractor";
 import { analyseFramesWithOpenAI, buildReviewOnlyAnalysis } from "@/lib/survey/openaiVision";
 import { structureSurvey } from "@/lib/survey/surveyStructurer";
 import { canPersistToSupabase } from "@/lib/workflows";
+import { legacyVideoProcess } from "@/lib/survey/legacyVideoProcess";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -24,6 +25,7 @@ type StoredVideoInput = {
 type AdminSupabaseClient = ReturnType<typeof createSupabaseAdminClient>;
 
 export async function POST(request: Request) {
+  if (process.env.DURABLE_VIDEO_SURVEYS_ENABLED !== "true") return legacyVideoProcess(request);
   if (!canPersistToSupabase()) {
     return NextResponse.json({ ok: true, message: "Video survey preview completed." });
   }

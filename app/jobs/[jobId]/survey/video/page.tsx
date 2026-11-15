@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AppShell } from "@/components/layout/app-shell";
 import { VideoSurveyWorkspace } from "@/components/survey/VideoSurveyWorkspace";
+import { LegacyVideoSurveyWorkspace } from "@/components/survey/LegacyVideoSurveyWorkspace";
 import { getJobBundle } from "@/lib/data";
 
 type Props = {
@@ -16,6 +17,7 @@ export default async function VideoSurveyPage({ params, searchParams }: Props) {
 
   const query = searchParams ? await searchParams : undefined;
   const initialMode = query?.mode === "import" ? "import" : "record";
+  const Workspace = process.env.DURABLE_VIDEO_SURVEYS_ENABLED === "true" ? VideoSurveyWorkspace : LegacyVideoSurveyWorkspace;
 
   return (
     <AppShell
@@ -33,7 +35,7 @@ export default async function VideoSurveyPage({ params, searchParams }: Props) {
       }
       wide
     >
-      <VideoSurveyWorkspace
+      <Workspace
         customerName={bundle.customer.full_name}
         initialMode={initialMode}
         jobId={bundle.job.id}

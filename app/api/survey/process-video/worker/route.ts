@@ -7,6 +7,7 @@ export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  if (process.env.DURABLE_VIDEO_SURVEYS_ENABLED !== "true") return NextResponse.json({ ok: false, error: "Not found." }, { status: 404 });
   const cronSecret = process.env.CRON_SECRET;
   const workerToken = process.env.SURVEY_WORKER_TOKEN;
   if (!cronSecret || request.headers.get("authorization") !== `Bearer ${cronSecret}` || !workerToken) {

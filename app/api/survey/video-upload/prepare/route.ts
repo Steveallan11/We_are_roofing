@@ -6,6 +6,7 @@ import { ensurePrivateStorageBucket, SURVEY_VIDEOS_BUCKET } from "@/lib/storage"
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
+  if (process.env.DURABLE_VIDEO_SURVEYS_ENABLED !== "true") return NextResponse.json({ ok: false, error: "Not found." }, { status: 404 });
   const auth = await requireAdminApi();
   if (!auth.ok) return auth.response;
   const body = await request.json().catch(() => null) as { jobId?: unknown; mediaId?: unknown; storagePath?: unknown; fileName?: unknown; fileSizeBytes?: unknown; durationSec?: unknown } | null;
@@ -32,6 +33,7 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+  if (process.env.DURABLE_VIDEO_SURVEYS_ENABLED !== "true") return NextResponse.json({ ok: false, error: "Not found." }, { status: 404 });
   const auth = await requireAdminApi();
   if (!auth.ok) return auth.response;
   const body = await request.json().catch(() => null) as { mediaId?: unknown; state?: unknown; error?: unknown } | null;
