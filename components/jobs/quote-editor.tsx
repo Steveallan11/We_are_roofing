@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { Route } from "next";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import type { CostLineItem, LabourPlanRecord, QuoteOption, QuotePricingMode, QuoteRecord } from "@/lib/types";
+import type { CostLineItem, LabourPlanRecord, QuoteOption, QuotePricingMode, QuoteRecord, QuoteTemplate } from "@/lib/types";
 import { applyRateCardToCostBreakdown, findRateForItem, type RateCardEntry } from "@/lib/pricing/rateCard";
 import {
   BILLED_SEPARATELY_DEFAULT_NOTE,
@@ -24,6 +24,7 @@ import { buildTakeoffDrawingSvg, printDrawing, type DrawingQuoteSection } from "
 import { currency } from "@/lib/utils";
 import { TakeoffQuotePreview } from "@/components/jobs/takeoff-quote-preview";
 import { PricingValidation } from "@/components/jobs/pricing-validation";
+import { QuoteTemplatePicker } from "@/components/jobs/quote-template-picker";
 
 type Props = {
   jobId: string;
@@ -31,14 +32,17 @@ type Props = {
   rateCard?: RateCardEntry[];
   roofSurvey?: RoofSurveyRecord | null;
   labourPlan?: LabourPlanRecord | null;
+  templates?: QuoteTemplate[];
+  templateLoadError?: boolean;
 };
 
-export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, labourPlan = null }: Props) {
+export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, labourPlan = null, templates = [], templateLoadError = false }: Props) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [templateApplied, setTemplateApplied] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [roofReport, setRoofReport] = useState(quote?.roof_report ?? "");
   const [scopeOfWorks, setScopeOfWorks] = useState(quote?.scope_of_works ?? "");
@@ -100,13 +104,13 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
   const labourChargeTotal = useMemo(() => labourEntries.reduce((sum, entry) => sum + Number(entry.charge_total || 0), 0), [labourEntries]);
   const labourCostTotal = useMemo(() => labourEntries.reduce((sum, entry) => sum + Number(entry.estimated_cost || 0), 0), [labourEntries]);
 
-  if (!quote) {
-    return (
-      <div className="card p-5">
-        <p className="text-sm text-[var(--muted)]">Generate the first quote draft from this job before review editing becomes available.</p>
-      </div>
-    );
+  function loadTemplate(template: QuoteTemplate) {
+    setRoofReport(template.roof_report_template ?? ""); setScopeOfWorks(template.scope_of_works_template ?? "");
+    setGuaranteeText(template.guarantee_override ?? ""); setExclusions(template.exclusions_override ?? ""); setTerms(template.terms_override ?? "");
+    setTemplateApplied(true); setError(null); setSuccess("Template wording loaded. Review it and save your changes.");
   }
+  const picker = <QuoteTemplatePicker jobId={jobId} templates={templates} hasQuote={Boolean(quote)} canApply={!quote || quote.status === "Draft" || quote.status === "Needs Review"} onApply={loadTemplate} loadError={templateLoadError} />;
+  if (!quote) return picker;
 
   const currentQuote = quote;
   const isQuickQuote = quote.model_name === QUICK_QUOTE_MODEL;
@@ -497,6 +501,7 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           customer_pricing_mode: pricingMode,
+          ...(templateApplied ? { template_applied: true } : {}),
           roof_report: roofReport,
           scope_of_works: scopeOfWorks,
           cost_breakdown: costBreakdown.map((item) => normaliseCostLine({ ...item, cost: Number(item.cost || 0) })),
@@ -525,6 +530,10 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
       }
 
       const savedAt = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+      if (templateApplied) {
+        setMissingInfo((current) => [...new Set([...current.split("\n").map((item) => item.trim()).filter(Boolean), "Review template wording, scope, guarantee and pricing for this job."])].join("\n"));
+        setTemplateApplied(false);
+      }
       setLastSavedAt(savedAt);
       setSuccess(`Quote changes saved at ${savedAt}.`);
       startTransition(() => router.refresh());
@@ -819,6 +828,7 @@ export function QuoteEditor({ jobId, quote, rateCard = [], roofSurvey = null, la
 
   return (
     <div className="stack">
+      {picker}
       <div className="card p-5 lg:sticky lg:top-4 lg:z-20 lg:shadow-[0_12px_30px_rgba(0,0,0,0.24)]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>

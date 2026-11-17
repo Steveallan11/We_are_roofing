@@ -1,6 +1,7 @@
 import { requireAdminApi } from "@/lib/auth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getBusiness } from "@/lib/data";
+import { templateFields } from "@/lib/quotes/templates";
 
 export async function POST(request: Request) {
   try {
@@ -8,7 +9,9 @@ export async function POST(request: Request) {
     if (!auth.ok) return auth.response;
 
     const business = await getBusiness();
-    const body = await request.json();
+    const parsed = templateFields.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return Response.json({ ok: false, error: "Enter a name, roofing system and scope of works." }, { status: 400 });
+    const body = parsed.data;
 
     const supabase = createSupabaseAdminClient();
     const { data, error } = await supabase
@@ -37,6 +40,21 @@ export async function POST(request: Request) {
     console.error("Quote template API error:", err);
     return Response.json({ ok: false, error: "Internal server error" }, { status: 500 });
   }
+}
+
+export async function PATCH(request: Request) {
+  const auth = await requireAdminApi();
+  if (!auth.ok) return auth.response;
+  const body = await request.json().catch(() => null);
+  const id = typeof body?.id === "string" ? body.id : "";
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return Response.json({ ok: false, error: "Choose a saved template." }, { status: 400 });
+  const parsed = templateFields.safeParse(body?.template);
+  if (!parsed.success) return Response.json({ ok: false, error: "Enter a name, roofing system and scope of works." }, { status: 400 });
+  const business = await getBusiness();
+  const { data, error } = await createSupabaseAdminClient().from("quote_templates").update({ ...parsed.data, updated_at: new Date().toISOString() }).eq("id", id).eq("business_id", business.id).select().maybeSingle();
+  if (error) return Response.json({ ok: false, error: "Unable to save template. Check the name is unique for this system." }, { status: 400 });
+  if (!data) return Response.json({ ok: false, error: "Template not found." }, { status: 404 });
+  return Response.json({ ok: true, template: data });
 }
 
 export async function DELETE(request: Request) {

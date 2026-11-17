@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import type { Business, KnowledgeExample, PricingRule, QuoteTemplate } from "@/lib/types";
-import { ROOF_TYPES } from "@/lib/constants";
+import { QuoteTemplateLibrary } from "@/components/settings/quote-template-library";
 
 type Props = {
   business: Business;
@@ -23,8 +23,6 @@ export function TemplatesWorkspace({ business, initialTemplates, initialRules, i
   const [terms, setTerms] = useState(business.default_terms || "");
 
   // Templates
-  const [templates, setTemplates] = useState<QuoteTemplate[]>(initialTemplates);
-  const [newTemplate, setNewTemplate] = useState({ roof_type: "Pitched Tile", template_name: "", roof_report_template: "" });
 
   // Pricing Rules
   const [rules, setRules] = useState<PricingRule[]>(initialRules);
@@ -54,26 +52,6 @@ export function TemplatesWorkspace({ business, initialTemplates, initialRules, i
         setMessage("Quote defaults saved");
       }
     });
-  }
-
-  async function addTemplate() {
-    if (!newTemplate.template_name) {
-      setError("Template name is required");
-      return;
-    }
-    const res = await fetch("/api/settings/quote-templates", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...newTemplate, business_id: business.id })
-    });
-    const data = (await res.json().catch(() => null)) as { ok?: boolean; template?: QuoteTemplate; error?: string };
-    if (!res.ok || !data?.ok || !data.template) {
-      setError(data?.error || "Unable to create template");
-    } else {
-      setTemplates([...templates, data.template]);
-      setNewTemplate({ roof_type: "Pitched Tile", template_name: "", roof_report_template: "" });
-      setMessage("Template created");
-    }
   }
 
   async function addRule() {
@@ -168,13 +146,7 @@ export function TemplatesWorkspace({ business, initialTemplates, initialRules, i
           )}
 
           {activeTab === "templates" && (
-            <TemplatesTab
-              templates={templates}
-              newTemplate={newTemplate}
-              setNewTemplate={setNewTemplate}
-              onAdd={addTemplate}
-              isPending={isPending}
-            />
+            <QuoteTemplateLibrary initialTemplates={initialTemplates} />
           )}
 
           {activeTab === "pricing" && (
@@ -250,59 +222,6 @@ function DefaultsTab({
       <button onClick={onSave} disabled={isPending} className="button-primary">
         Save Defaults
       </button>
-    </div>
-  );
-}
-
-function TemplatesTab({ templates, newTemplate, setNewTemplate, onAdd, isPending }: any) {
-  return (
-    <div className="space-y-6">
-      <div>
-        <h3 className="font-semibold text-[var(--text)]">Create New Template</h3>
-        <div className="mt-4 grid gap-4">
-          <select
-            value={newTemplate.roof_type}
-            onChange={(e) => setNewTemplate({ ...newTemplate, roof_type: e.target.value })}
-            className="field"
-          >
-            {ROOF_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            value={newTemplate.template_name}
-            onChange={(e) => setNewTemplate({ ...newTemplate, template_name: e.target.value })}
-            placeholder="Template name (e.g. 'Standard Repair')"
-            className="field"
-          />
-          <textarea value={newTemplate.roof_report_template} onChange={(e) => setNewTemplate({ ...newTemplate, roof_report_template: e.target.value })} placeholder="Roof report template" className="field min-h-24" />
-          <button onClick={onAdd} disabled={isPending} className="button-primary">
-            Create Template
-          </button>
-        </div>
-      </div>
-
-      {templates.length > 0 && (
-        <div>
-          <h3 className="font-semibold text-[var(--text)]">Existing Templates</h3>
-          <div className="mt-4 space-y-2">
-            {templates.map((t: QuoteTemplate) => (
-              <div key={t.id} className="rounded-lg border border-[var(--border)] bg-[var(--surface-deep)] p-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="font-semibold text-[var(--text)]">{t.template_name}</p>
-                    <p className="text-xs text-[var(--text-muted)]">{t.roof_type}</p>
-                  </div>
-                  <button className="text-xs text-[var(--text-muted)] hover:text-[var(--text)]">Edit</button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

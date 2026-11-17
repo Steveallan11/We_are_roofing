@@ -26,11 +26,14 @@ type QuoteUpdateBody = {
   confidence?: "Low" | "Medium" | "High";
   options?: QuoteOption[];
   accepted_option_id?: string | null;
+  template_applied?: boolean;
 };
 
 export async function PATCH(request: Request, { params }: Props) {
   const { quoteId } = await params;
   const body = (await request.json()) as QuoteUpdateBody;
+  const { template_applied: templateApplied, ...quoteChanges } = body;
+  if (templateApplied !== undefined && typeof templateApplied !== "boolean") return NextResponse.json({ ok: false, error: "Invalid template selection." }, { status: 400 });
 
   if (body.customer_pricing_mode && !isQuotePricingMode(body.customer_pricing_mode)) {
     return NextResponse.json({ ok: false, error: "Choose a valid customer pricing layout." }, { status: 400 });
@@ -64,10 +67,11 @@ export async function PATCH(request: Request, { params }: Props) {
     return NextResponse.json({ ok: false, error: existingError?.message ?? "Quote not found." }, { status: 404 });
   }
   if (existingQuote.model_name === QUICK_QUOTE_MODEL) {
-    const allowed = new Set(["customer_pricing_mode", "roof_report", "scope_of_works", "cost_breakdown", "guarantee_text", "exclusions", "terms", "customer_email_subject", "customer_email_body", "missing_info", "pricing_notes", "confidence", "options", "accepted_option_id"]);
+    const allowed = new Set(["customer_pricing_mode", "roof_report", "scope_of_works", "cost_breakdown", "guarantee_text", "exclusions", "terms", "customer_email_subject", "customer_email_body", "missing_info", "pricing_notes", "confidence", "options", "accepted_option_id", "template_applied"]);
     if (Object.keys(body).some((key) => !allowed.has(key))) return NextResponse.json({ ok: false, error: "This Quick Quote field cannot be changed." }, { status: 400 });
     if (existingQuote.status !== "Draft" && existingQuote.status !== "Needs Review") return NextResponse.json({ ok: false, error: "This Quick Quote has been approved. Create a revision to make changes." }, { status: 409 });
   }
+  if (templateApplied && existingQuote.status !== "Draft" && existingQuote.status !== "Needs Review") return NextResponse.json({ ok: false, error: "Templates can only be applied to draft quotes." }, { status: 409 });
 
   const { data: job } = await supabase.from("jobs").select("business_id").eq("id", existingQuote.job_id).single();
   const { data: business } = await supabase.from("businesses").select("vat_rate").eq("id", job?.business_id).maybeSingle();
@@ -78,7 +82,8 @@ export async function PATCH(request: Request, { params }: Props) {
   let update = supabase
     .from("quotes")
     .update({
-      ...body,
+      ...quoteChanges,
+      ...(templateApplied ? { model_name: QUICK_QUOTE_MODEL, status: "Needs Review", missing_info: Array.from(new Set([...(body.missing_info ?? []), "Review template wording, scope, guarantee and pricing for this job."])) } : {}),
       cost_breakdown: lineItems,
       options: normalisedOptions,
       subtotal,
@@ -87,7 +92,7 @@ export async function PATCH(request: Request, { params }: Props) {
       updated_at: new Date().toISOString()
     })
     .eq("id", quoteId);
-  if (existingQuote.model_name === QUICK_QUOTE_MODEL) update = update.eq("updated_at", existingQuote.updated_at).eq("status", existingQuote.status);
+  if (existingQuote.model_name === QUICK_QUOTE_MODEL || templateApplied) update = update.eq("updated_at", existingQuote.updated_at).eq("status", existingQuote.status);
   const { data: updatedQuote, error } = await update.select("*").single();
 
   if (error || !updatedQuote) {

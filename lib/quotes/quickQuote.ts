@@ -6,6 +6,7 @@ export const QUICK_QUOTE_MODEL = "manual-quick-quote";
 // Only applies to manual Quick Quotes; existing quote workflows retain their rules.
 export function quickQuoteIssue(quote: QuoteRecord): string | null {
   if (quote.model_name !== QUICK_QUOTE_MODEL) return null;
+  if ([quote.roof_report, quote.scope_of_works, quote.guarantee_text, quote.exclusions, quote.terms].some((text) => /\[[^\]\n]+\]/.test(text ?? ""))) return "Complete the bracketed template placeholders before approval.";
   if (!quote.scope_of_works?.trim()) return "Add and save the scope of works before approving this Quick Quote.";
   if (quote.missing_info?.some((item) => item.trim())) return "Resolve the missing information before approving or sending this Quick Quote.";
   const options = quote.options ?? [];

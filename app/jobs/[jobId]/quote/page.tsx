@@ -14,6 +14,10 @@ import { pricingRulesToRateCard } from "@/lib/pricing/rateCard";
 import { buildQuoteOptionPriceSummary, getOptionTotal, getQuotePipelineValue, isQuoteFromOptionValue } from "@/lib/quotes/value";
 import { getLatestRoofSurvey } from "@/lib/roof-surveys";
 import { currency } from "@/lib/utils";
+import { STARTER_TEMPLATES } from "@/lib/quotes/templates";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { canPersistToSupabase } from "@/lib/workflows";
+import type { QuoteTemplate } from "@/lib/types";
 
 type Props = {
   params: Promise<{ jobId: string }>;
@@ -25,6 +29,10 @@ export default async function QuotePage({ params, searchParams }: Props) {
   const query = searchParams ? await searchParams : undefined;
   const [bundle, pricingRules, roofSurvey, labourPlan] = await Promise.all([getJobBundle(jobId), getPricingRules(), getLatestRoofSurvey(jobId), getJobLabourPlan(jobId)]);
   if (!bundle) notFound();
+  const templatesResult = canPersistToSupabase()
+    ? await createSupabaseAdminClient().from("quote_templates").select("*").eq("business_id", bundle.business.id).order("template_name")
+    : { data: [], error: null };
+  const templates = [...STARTER_TEMPLATES, ...((templatesResult.data ?? []) as QuoteTemplate[])];
 
   const quote = bundle.quote ?? null;
   const quickIssue = quote ? quickQuoteIssue(quote) : null;
@@ -93,7 +101,7 @@ export default async function QuotePage({ params, searchParams }: Props) {
             )}
           </div>
 
-          <QuoteEditor jobId={bundle.job.id} labourPlan={labourPlan} quote={quote} rateCard={rateCard} roofSurvey={roofSurvey} />
+          <QuoteEditor key={quote?.id ?? "new"} jobId={bundle.job.id} labourPlan={labourPlan} quote={quote} rateCard={rateCard} roofSurvey={roofSurvey} templates={templates} templateLoadError={Boolean(templatesResult.error)} />
         </div>
 
         <aside className="stack">
