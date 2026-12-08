@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { toQuoteContentBlocks } from "@/lib/quotes/readableQuote";
 
 describe("public quote content structure", () => {
+  it("highlights long option titles while keeping ordinary option references as prose", () => {
+    expect(toQuoteContentBlocks("OPTION C | SILTEC COMPLETE ASPHALT FLAT ROOF OVERLAY — PREFERRED LONG-TERM REFURBISHMENT WITH OPTION B\n1. Prepare the roof\n\nWe recommend incorporating this under Option C.")).toEqual([
+      { kind: "heading", emphasis: true, text: "OPTION C | SILTEC COMPLETE ASPHALT FLAT ROOF OVERLAY — PREFERRED LONG-TERM REFURBISHMENT WITH OPTION B" },
+      { kind: "list", ordered: true, items: ["Prepare the roof"] },
+      { kind: "paragraph", text: "We recommend incorporating this under Option C." }
+    ]);
+  });
   it("keeps headings, prose and bullets as separate readable blocks", () => {
     expect(toQuoteContentBlocks(`Existing roof condition:\nThe coverings have reached the end of their useful life.\n\n- Remove existing tiles\n- Renew battens and membrane`)).toEqual([
       { kind: "heading", text: "Existing roof condition" },

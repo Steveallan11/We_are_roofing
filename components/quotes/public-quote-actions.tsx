@@ -446,7 +446,7 @@ function SingleQuoteSummary({ lines }: { lines: CostLineItem[] }) {
   const billableLines = pricedLines.filter((line) => !line.billed_separately);
   const directLines = pricedLines.filter((line) => line.billed_separately);
   const net = roundMoney(billableLines.reduce((sum, line) => sum + Number(line.cost || 0), 0));
-  const vat = roundMoney(billableLines.reduce((sum, line) => sum + getLineVat(line), 0));
+  const vat = calculateSelectedVat(billableLines);
 
   return (
     <div className="space-y-3 md:col-span-2">
@@ -515,7 +515,7 @@ function SelectableWorksList({
   const directLines = lines.filter((line) => line.billed_separately);
   const selectedLines = selectableLines.filter((line) => selectedLineIndexes.includes(line.originalIndex));
   const net = roundMoney(selectedLines.reduce((sum, line) => sum + Number(line.cost || 0), 0));
-  const vat = roundMoney(selectedLines.reduce((sum, line) => sum + getLineVat(line), 0));
+  const vat = calculateSelectedVat(selectedLines);
 
   function toggleLine(index: number) {
     setSelectedLineIndexes((current) =>
@@ -527,7 +527,6 @@ function SelectableWorksList({
     <div className="space-y-3 md:col-span-2">
       {selectableLines.map((line) => {
         const selected = selectedLineIndexes.includes(line.originalIndex);
-        const gross = roundMoney(Number(line.cost || 0) + getLineVat(line));
         return (
           <button
             aria-pressed={selected}
@@ -548,8 +547,8 @@ function SelectableWorksList({
                 {line.notes?.trim() ? <span className={`mt-2 block font-ui text-sm leading-6 ${selected ? "text-black/70" : "text-[#bdbdbd]"}`}>{line.notes.trim()}</span> : null}
               </span>
               <span className="shrink-0 text-right">
-                <strong className="block font-display text-2xl">{currency(gross)}</strong>
-                <span className={`font-ui text-[0.65rem] font-bold uppercase tracking-[0.1em] ${selected ? "text-black/60" : "text-[#a9a9a9]"}`}>including VAT</span>
+                <strong className="block font-display text-2xl">{currency(Number(line.cost || 0))}</strong>
+                <span className={`font-ui text-[0.65rem] font-bold uppercase tracking-[0.1em] ${selected ? "text-black/60" : "text-[#a9a9a9]"}`}>excluding VAT</span>
               </span>
             </span>
           </button>
@@ -571,7 +570,7 @@ function SelectableWorksList({
         <div className="flex items-center justify-between gap-4 text-sm text-[#d6d6d6]"><span>Selected before VAT</span><strong className="text-white">{currency(net)}</strong></div>
         <div className="mt-2 flex items-center justify-between gap-4 text-sm text-[#d6d6d6]"><span>VAT</span><strong className="text-white">{currency(vat)}</strong></div>
         <div className="mt-3 flex items-end justify-between gap-4 border-t border-[var(--gold)]/35 pt-3">
-          <span><span className="block text-base font-bold text-white">Your selected total</span><span className="mt-1 block text-xs text-[#a9a9a9]">{selectedLines.length} item{selectedLines.length === 1 ? "" : "s"} selected</span></span>
+          <span><span className="block text-base font-bold text-white">Your selected total including VAT</span><span className="mt-1 block text-xs text-[#a9a9a9]">{selectedLines.length} item{selectedLines.length === 1 ? "" : "s"} selected</span></span>
           <strong className="font-display text-3xl text-[var(--gold-l)]">{currency(net + vat)}</strong>
         </div>
       </div>
@@ -579,8 +578,8 @@ function SelectableWorksList({
   );
 }
 
-function getLineVat(line: CostLineItem) {
-  return line.vat_applicable ? roundMoney(Number(line.cost || 0) * 0.2) : 0;
+function calculateSelectedVat(lines: CostLineItem[]) {
+  return roundMoney(lines.reduce((sum, line) => sum + (line.vat_applicable !== false ? Number(line.cost || 0) * 0.2 : 0), 0));
 }
 
 function roundMoney(value: number) {

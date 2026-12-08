@@ -9,6 +9,7 @@ const DASH_NUMBERED_HEADING_PATTERN = /^\d{1,3}\s*[-–—]\s*(.+)$/;
 const SPACE_NUMBERED_HEADING_PATTERN = /^\d{1,3}\s+(.+)$/;
 const MARKDOWN_HEADING_PATTERN = /^#{1,4}\s+(.+)$/;
 const LABEL_HEADING_PATTERN = /^(?:section\s+)?(?:roof report|scope of works|findings?|observations?|recommendations?|proposed works?|preparation|strip out|roof covering|insulation|leadwork|rainwater goods|scaffold(?:ing)?|access|waste|completion|guarantee|exclusions?|terms|notes?|option\s+[a-z0-9]+)\s*:?[\s]*$/i;
+const OPTION_HEADING_PATTERN = /^option\s+[a-z0-9]+(?:\s*[|:–—-]\s*\S.*)?$/i;
 const EMPHASIS_HEADING_PATTERN = /\b(?:warning|important|attention|caution|assumption|please note)\b/i;
 const LEGACY_JOINED_SCOPE_PATTERN = /^(?<title>(?:new\s+)?(?:roof cleaning(?:\s*&\s*moss treatment)?|moss scrape|valley repairs?|hips?\s*(?:&|and)\s*ridges?|box gutter(?: works)?|tile replacements?|fascia,?\s*soffit\s*(?:&|and)\s*guttering|access))\s+(?<body>(?:carefully|manually|following|works\s+are|clear|remove|renew|repair|replace|prepare|prime|supply|install|apply|allow|provide)\b.+)$/i;
 
@@ -69,7 +70,7 @@ export function toQuoteContentBlocks(value?: string | null): QuoteContentBlock[]
       flushParagraph();
       flushList();
       const headingText = cleanHeading(headingCandidate);
-      const emphasis = explicitlyBold || isEmphasisHeading(headingText);
+      const emphasis = explicitlyBold || isEmphasisHeading(headingText) || isOptionHeading(headingText);
       blocks.push(emphasis ? { kind: "heading", emphasis: true, text: headingText } : { kind: "heading", text: headingText });
       continue;
     }
@@ -96,11 +97,16 @@ export function toQuoteContentBlocks(value?: string | null): QuoteContentBlock[]
 
 function isHeading(line: string) {
   const cleaned = cleanHeading(line);
+  if (isOptionHeading(cleaned)) return true;
   if (!cleaned || cleaned.length > 90) return false;
   if (LABEL_HEADING_PATTERN.test(cleaned)) return true;
   if (line.endsWith(":")) return !/[.!?]\s/.test(line.slice(0, -1));
 
   return isUppercaseHeading(cleaned);
+}
+
+function isOptionHeading(value: string) {
+  return value.length <= 240 && !/[.!?]$/.test(value) && OPTION_HEADING_PATTERN.test(value);
 }
 
 export function isUppercaseHeading(value: string) {
