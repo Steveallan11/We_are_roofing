@@ -4,7 +4,7 @@ type Header={business:string;customer:string;property:string;reference:string};
 const safe=(s:string)=>s.replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/[–—]/g,"-").replace(/[^\x20-\x7e£\n]/g," ");
 export async function buildHandoverPdf(report:HandoverReport,header:Header){
  const pdf=await PDFDocument.create(),regular=await pdf.embedFont(StandardFonts.Helvetica),bold=await pdf.embedFont(StandardFonts.HelveticaBold);
- const green=rgb(.10,.25,.18),grey=rgb(.29,.34,.31);let page:PDFPage,y=0;
+ const green=rgb(.10,.25,.18),grey=rgb(.29,.34,.31);let page!:PDFPage,y=0;
  function start(){page=pdf.addPage([595.28,841.89]);page.drawRectangle({x:0,y:785,width:595.28,height:57,color:green});page.drawText(safe(header.business).slice(0,75),{x:44,y:807,font:bold,size:17,color:rgb(1,1,1)});y=760;}
  function ensure(h:number){if(y-h<60)start();}
  function wrap(value:string,font:PDFFont,size:number){const output:string[]=[];for(const para of safe(value).split("\n")){let line="";for(const w of para.split(/\s+/).filter(Boolean)){const words=w.length>80?w.match(/.{1,40}/g)??[w]:[w];for(const word of words){const next=line?line+" "+word:word;if(font.widthOfTextAtSize(next,size)>505&&line){output.push(line);line=word;}else line=next;}}output.push(line||" ");}return output;}
