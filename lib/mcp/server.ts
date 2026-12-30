@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { executeToolCall } from "@/lib/assistant/toolHandlers";
+import { registerTradeForgeHandover } from "./handover";
 
 type McpServerContext = {
   userId: string;
@@ -1029,5 +1030,6 @@ export function createRoofingMcpServer(context: McpServerContext) {
     async (input) => runTool("update_survey", input, context)
   );
 
+  registerTradeForgeHandover(server, context);
   return server;
 }
