@@ -9,7 +9,9 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:finance": "npx --yes vitest@3.2.4 run tests/finance",
-    "test:mcp": "npx --yes vitest@3.2.4 run tests/finance tests/quotes tests/comms tests/surveys tests/jobs"
+    "test:mcp": "npx --yes vitest@3.2.4 run tests/finance tests/quotes tests/comms tests/surveys tests/jobs",
+    "test:handover": "npx --yes vitest@3.2.4 run tests/tradeforge",
+    "prebuild": "npm run test:handover"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
@@ -57,3 +59,4 @@
     "postcss": "$postcss"
   }
 }
+

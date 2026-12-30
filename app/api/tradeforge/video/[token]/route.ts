@@ -9,7 +9,7 @@ export async function GET(_request:Request,{params}:{params:Promise<{token:strin
  try{
   const supabase=createSupabaseAdminClient();
   const {data:share,error}=await supabase.from("job_document_shares").select("job_id,document_id,expires_at,is_active").eq("share_token",token).eq("is_active",true).maybeSingle();
-  if(error||!share||!share.expires_at||Date.parse(share.expires_at)<=Date.now())return new Response("Video link expired or unavailable.",{status:404,headers});
+  if(error||!share||!share.expires_at||!Number.isFinite(Date.parse(share.expires_at))||Date.parse(share.expires_at)<=Date.now())return new Response("Video link expired or unavailable.",{status:404,headers});
   const {data:doc,error:docError}=await supabase.from("job_documents").select("id,job_id,storage_bucket,storage_path,mime_type").eq("id",share.document_id).eq("job_id",share.job_id).maybeSingle();
   if(docError||!doc||doc.storage_bucket!==JOB_DOCUMENTS_BUCKET||!["video/mp4","video/webm"].includes(doc.mime_type)||!isPilotVideo(doc.storage_path,doc.job_id,doc.id))return new Response("Video link unavailable.",{status:404,headers});
   const privateBucket=await supabase.storage.getBucket(JOB_DOCUMENTS_BUCKET);if(privateBucket.error||privateBucket.data.public)return new Response("Video link unavailable.",{status:404,headers});

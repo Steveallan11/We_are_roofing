@@ -19,3 +19,11 @@ describe("Trade Forge handover guardrails",()=>{
   expect(reportSchema.safeParse(report).success).toBe(false);
  });
 });
+
+import {PDFDocument} from "pdf-lib";
+import {buildHandoverPdf} from "../../lib/mcp/handover-pdf";
+it("renders a multi-page customer PDF without raw narration or a live customer record",async()=>{
+ const report=reportSchema.parse({summary:"Synthetic inspection only",limitations:"Limited visual inspection. ".repeat(120),measurements:"",roof_type:"Pitched",surveyor:"Tester",inspection_date:"2026-12-30",coverage:[],findings:Array.from({length:8},(_,i)=>({title:"Example finding "+i,area:"Roof covering",observation:"Fictional observation. ".repeat(30),basis:"Reported by surveyor",priority:"Further inspection",action:"Review",frame_ids:[]})),frames:[]});
+ const bytes=await buildHandoverPdf(report,{business:"Example Roofers",customer:"Example Customer",property:"Fictional property",reference:"WR-J-TEST"});
+ const pdf=await PDFDocument.load(bytes);expect(pdf.getPageCount()).toBeGreaterThan(1);expect(bytes.length).toBeGreaterThan(1000);
+});

@@ -7,6 +7,8 @@ const protectedPrefixes = ["/today", "/dashboard", "/diary", "/crm", "/jobs", "/
 const publicApiPrefixes = ["/api/auth/logout", "/api/weather", "/api/comms/webhooks", "/api/invoices/mark-overdue"];
 
 function isPublicApi(pathname: string) {
+  // Only the exact read-only, high-entropy token video route is public. The route verifies scope, expiry and private storage itself.
+  if (/^\/api\/tradeforge\/video\/[a-f0-9]{64}$/.test(pathname)) return true;
   if (pathname.startsWith("/api/quotes/")) {
     return /\/api\/quotes\/[^/]+\/(accept|message)$/.test(pathname);
   }
@@ -131,3 +133,4 @@ export const config = {
     "/settings/:path*"
   ]
 };
+
