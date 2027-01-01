@@ -10,6 +10,10 @@
     {
       "path": "/api/invoices/mark-overdue",
       "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/tradeforge/daily-briefing",
+      "schedule": "30 6 * * *"
     }
   ]
 }
